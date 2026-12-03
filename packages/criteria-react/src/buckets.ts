@@ -75,14 +75,14 @@ export interface UseBucketsResult<T> extends BucketsState<T> {
  *       .measures({ total_rows: measure.sum("row_count") })
  *       .whereMeasures(["total_rows", ">", 200])
  *       .orderGroups("-total_rows")
- *       .limitGroups(2) // at most 2 top-level groups
- *       .limit(2), // at most 2 row ids per surviving group
+ *       .limitGroups(2) // at most 2 encodings, the first level; `tree.groupsCount` says of how many
+ *       .limit(2), // at most 2 row ids per producer — only the deepest level carries ids
  *   );
  *
- *   async function loadMoreOf(bucket: Bucket<Dataset>) {
- *     if (bucket.cursor === null) return;
- *     const next = await resource.page(resumingFrom(bucket.criteria, bucket.cursor));
- *     // next.rows -> the next page of ids INSIDE that one bucket, not the whole catalog
+ *   async function loadMoreOf(producer: Bucket<Dataset>) {
+ *     if (producer.cursor === null) return;
+ *     const next = await resource.page(resumingFrom(producer.criteria, producer.cursor));
+ *     // next.rows -> the next page of rows INSIDE that one producer, not the whole catalog
  *   }
  *
  *   return <Tree buckets={tree.buckets} onLoadMore={loadMoreOf} />;

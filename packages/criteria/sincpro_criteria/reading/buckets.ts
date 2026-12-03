@@ -16,6 +16,9 @@ export interface BucketsState<T> {
   criteria: Criteria<T>;
   buckets: Bucket<T>[];
   count: Count | null;
+  /** How many groups the first level makes in all, whatever page `buckets` holds — what
+   * «more groups» is offered by. `null` when the source did not say. */
+  groupsCount: number | null;
   meta: Meta | null;
   dropped: Dropped[];
   status: BucketsStatus;
@@ -70,6 +73,7 @@ export class Buckets<T = AnyRecord> extends Store<BucketsState<T>> {
       criteria: plain(criteria),
       buckets: page?.rows ?? [],
       count: page?.count ?? null,
+      groupsCount: page?.groupsCount ?? null,
       meta: page?.meta ?? null,
       dropped: page?.dropped ?? [],
       status: page === undefined ? "idle" : "ready",
@@ -89,6 +93,10 @@ export class Buckets<T = AnyRecord> extends Store<BucketsState<T>> {
 
   get count(): Count | null {
     return this.snapshot().count;
+  }
+
+  get groupsCount(): number | null {
+    return this.snapshot().groupsCount;
   }
 
   get meta(): Meta | null {
@@ -164,6 +172,7 @@ export class Buckets<T = AnyRecord> extends Store<BucketsState<T>> {
       this.write({
         buckets: page.rows,
         count: page.count,
+        groupsCount: page.groupsCount ?? null,
         meta: page.meta ?? this.snapshot().meta,
         dropped: page.dropped,
         status: "ready",

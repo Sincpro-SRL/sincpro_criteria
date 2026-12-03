@@ -12,10 +12,11 @@ import type {
   Condition,
   Criteria,
   Expression,
+  Grouping,
   Operator,
   Value,
 } from "@sincpro/criteria/criteria/grammar";
-import { MULTI_VALUED } from "@sincpro/criteria/criteria/grammar";
+import { GROUP_COUNT, MULTI_VALUED } from "@sincpro/criteria/criteria/grammar";
 import { isInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
 import { isFilterable, isRelational } from "@sincpro/criteria/meta/meta";
@@ -24,7 +25,12 @@ import type { Dropped } from "@sincpro/criteria/page/page";
 /** Something the server will reject outright, with the reason it will give. */
 export interface Refusal {
   field: string;
-  reason: "no_such_field" | "not_sortable" | "unknown_total" | "bad_dynamic_value";
+  reason:
+    | "no_such_field"
+    | "not_sortable"
+    | "unknown_total"
+    | "reserved_total"
+    | "bad_dynamic_value";
   message: string;
 }
 
@@ -44,6 +50,50 @@ export interface Validation<T = AnyRecord> {
 
   /** What would make the whole request fail. Empty means it is safe to send. */
   refused: Refusal[];
+}
+
+/**
+ * What a grouping's `where_measures` and `order` name that no group answers — refused with the
+ * framework's own words, and refused rather than dropped: a filter or an order that vanished
+ * would answer groups nobody asked for.
+ *
+ * Context: the names are the measures plus `count`, and for an order a level too; `count` is
+ * never a measure's name, because every group already answers it.
+ */
+function refusedNames(grouping: Grouping | undefined): Refusal[] {
+  if (grouping === undefined) return [];
+  const refused: Refusal[] = [];
+  const measures = Object.keys(grouping.measures ?? {});
+  if (measures.includes(GROUP_COUNT)) {
+    refused.push({
+      field: GROUP_COUNT,
+      reason: "reserved_total",
+      message: `'${GROUP_COUNT}' is how many rows a group holds; name the measure otherwise`,
+    });
+  }
+  const folded = new Set([GROUP_COUNT, ...measures]);
+  for (const name of namesIn(grouping.where_measures)) {
+    if (folded.has(name)) continue;
+    refused.push({
+      field: name,
+      reason: "unknown_total",
+      message:
+        `'${name}' is not something a group folded; \`where_measures\` reads ` +
+        `${[...folded].sort().join(", ")} — a filter over the rows is \`where\``,
+    });
+  }
+  const levels = new Set((grouping.group_by ?? []).map((level) => level.field as string));
+  for (const sort of grouping.order ?? []) {
+    if (folded.has(sort.field) || levels.has(sort.field)) continue;
+    refused.push({
+      field: sort.field,
+      reason: "unknown_total",
+      message:
+        "a grouping is ordered by a level, by a total or by count; " +
+        `'${sort.field}' is none of those`,
+    });
+  }
+  return refused;
 }
 
 /**
@@ -151,18 +201,7 @@ export function validate<T = AnyRecord>(written: CriteriaLike<T>, meta: Meta): V
     checked.grouping = { ...criteria.grouping, group_by: kept };
   }
 
-  const totals = new Set([...Object.keys(criteria.grouping?.measures ?? {}), "count"]);
-  for (const name of namesIn(criteria.grouping?.where_measures)) {
-    if (!totals.has(name)) {
-      refused.push({
-        field: name,
-        reason: "unknown_total",
-        message:
-          `'${name}' is not one of this grouping's totals; 'having' reads ` +
-          `${[...totals].join(", ")} — to filter rows use 'selection'`,
-      });
-    }
-  }
+  refused.push(...refusedNames(criteria.grouping as Grouping | undefined));
 
   return { criteria: checked, dropped, refused };
 }

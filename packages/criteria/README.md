@@ -456,9 +456,18 @@ A criteria carries **two of each**, and the nesting says which is which:
 | from where    | `.cursor(token)` · `.offset(n)` | `.offsetGroups(n)`      |
 | in what order | `.order("-registered_at")`      | `.orderGroups("-rows")` |
 
-Grouping, the rows' order and page decide **which rows each bucket shows first** — its `ids`
-and its own `cursor`. The groups have no cursor on purpose: a cursor names a row, and a group
-is a number over many rows, so ordering by a measure leaves nothing to resume past.
+Grouping, the rows' order and page decide **which rows each bucket of the deepest level
+shows first** — its `ids` and its own `cursor`; a bucket above another shows the groups below
+it, not rows. The groups have no cursor on purpose: a cursor names a row, and a group is a
+number over many rows, so ordering by a measure leaves nothing to resume past.
+
+The page of groups cuts the **first level only**: the levels below come whole for the groups on
+it, and a level below is paged by opening a group — `bucket.criteria` grouped by that level,
+where it is the first. The answer says how many groups the first level makes in all
+(`groupsCount`, `groups_count` on the wire), which is what «more groups» is offered by.
+`.orderGroups` takes a level, a measure or `count` — anything else is refused — and a level's
+field orders that level only; whatever is left tied falls by the groups' own value, so a page
+of groups is the same page every time.
 
 ## A saved reading
 

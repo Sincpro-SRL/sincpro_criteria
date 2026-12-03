@@ -369,3 +369,24 @@ route: `groups` beside the records, written first (Sincpro-SRL/sincpro_framework
   answers in memory; the cursor beside them is the records'.
 - **Behaviour**: `read()` of a grouping criteria answers the records, as its type says, and
   `group()` of an answer that grouped nothing answers no groups.
+
+## A grouping answered as the framework answers it (framework #391/#392)
+
+Added 2026-12-02 (#31). The in-memory engine (`engine/group.ts`) answers a grouping the way
+sincpro_framework's memory repository, SQLite and PostgreSQL do since #392:
+
+- **The first level is paged, the rest come whole** for the groups on the page; `groupsOf`
+  folds, filters and orders every group of the first level, cuts the page, then opens the
+  groups on it — so the levels below are computed only for those.
+- **Only the deepest level carries `ids` and `cursor`**; a group above another shows groups.
+- **A stable order**: by the group's own value first, then each `orderGroups` key from last to
+  first with stable sorts; a key naming another level is skipped at this one.
+- **Names are checked**: a measure named `count`, a `where_measures` name outside measures ∪
+  `count`, an `order` name outside measures ∪ `count` ∪ levels — refused by `validate` (and the
+  first by the builder) with the framework's messages.
+- **`groups_count`** on `Envelope`, read by `groupsFrom` into `Page.groupsCount`, written by
+  `answerGroups` (always exact in memory) and kept by `Buckets` / `useBuckets` as `groupsCount`.
+- `criteria.schema.json` synced (`make sync-parity`): only the descriptions of `grouping.order`
+  and `grouping.pagination` changed. `criteria-parity.json` has no grouping cases yet, so the
+  parity with the framework is held by `tests/engine.test.ts` («as sincpro_framework answers
+  it») and the walk in `tests/reading.test.ts`.

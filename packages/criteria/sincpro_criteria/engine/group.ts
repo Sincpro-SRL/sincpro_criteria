@@ -6,7 +6,7 @@ import type {
   Level,
   Value,
 } from "@sincpro/criteria/criteria/grammar";
-import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import { GROUP_COUNT, InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { merge, pageAsked } from "@sincpro/criteria/criteria/merge";
 import { axisValues } from "@sincpro/criteria/engine/axes";
 import { compareValues, missing } from "@sincpro/criteria/engine/compare";
@@ -20,23 +20,24 @@ import type { Meta } from "@sincpro/criteria/meta/meta";
 import type { Bucket } from "@sincpro/criteria/page/page";
 
 /**
- * The buckets a criteria's grouping asks for, over rows already filtered.
+ * The key two rows share when they belong to the same bucket.
  *
- * One pass per level, and the levels below a bucket see only that bucket's rows — the same
- * shape the engine answers with one statement per level.
- *
- * @example
- * bucketsOf(rows, criteria().groupBy("encoding").measures({ rows: measure.sum("row_count") }).value, meta);
+ * A `Map` keyed by the value itself would give two buckets for two `Date` objects naming the
+ * same instant, and one bucket for the number `1` and the text `"1"`.
  */
-export function bucketsOf<T = AnyRecord>(
-  rows: readonly T[],
-  criteria: Criteria<T>,
-  meta: Meta,
-): Bucket<T>[] {
-  const grouping = criteria.grouping;
-  if (grouping?.group_by === undefined || grouping.group_by.length === 0) return [];
-  refuseWhatCannotBeAnswered(criteria, grouping);
-  return tree(rows, grouping, criteria, grouping.group_by, meta);
+function keyOf(value: unknown): string {
+  if (missing(value)) return "null:";
+  if (value instanceof Date) return `datetime:${value.toISOString()}`;
+  if (typeof value === "object") return `json:${JSON.stringify(value)}`;
+  return `${typeof value}:${String(value)}`;
+}
+
+/** One group of a level before it is opened: its value, its rows and what it folded. */
+interface Folded<T> {
+  value: unknown;
+  range: Range | undefined;
+  rows: T[];
+  measures: Record<string, unknown>;
 }
 
 /**
@@ -64,16 +65,66 @@ function refuseWhatCannotBeAnswered<T>(criteria: Criteria<T>, grouping: Grouping
   }
 }
 
-function tree<T>(
+/** Bucket values as text, with the empty ones last. */
+function byValue(mine: unknown, theirs: unknown): number {
+  if (missing(mine) && missing(theirs)) return 0;
+  if (missing(mine)) return 1;
+  if (missing(theirs)) return -1;
+  // Numbers are numbers, as in SQL: the group 10 follows 9.
+  if (typeof mine === "number" && typeof theirs === "number") return mine - theirs;
+  return compareValues(asText(mine), asText(theirs));
+}
+
+function asText(value: unknown): string {
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
+/**
+ * The groups of one level in the grouping's order — the `ORDER BY` the database applies to a
+ * `GROUP BY`, as sincpro_framework's `_ordered_buckets` does.
+ *
+ * Context: the value sort runs first even when an order is asked, so a tie on `count` or on a
+ * measure always falls the same way and a page of groups is the same page every time.
+ *
+ * 1. By the group's own value — numbers as numbers, text as text, empty last.
+ * 2. One stable sort per key of the grouping's order, from the last to the first, so the first
+ *    key wins: `count`, a measure, or this level's own field — by the place step 1 gave it.
+ *    A key that names another level is that level's to apply, and is skipped here.
+ * Final: the groups, ordered.
+ */
+function ordered<T>(groups: Folded<T>[], grouping: Grouping, level: Level): Folded<T>[] {
+  const sorted = [...groups].sort((mine, theirs) => byValue(mine.value, theirs.value));
+  const place = new Map(sorted.map((group, position) => [group, position]));
+  for (const sort of [...(grouping.order ?? [])].reverse()) {
+    const name = sort.field;
+    let side: ((mine: Folded<T>, theirs: Folded<T>) => number) | undefined;
+    if (name === GROUP_COUNT) {
+      side = (mine, theirs) => compareValues(mine.rows.length, theirs.rows.length);
+    } else if (grouping.measures !== undefined && name in grouping.measures) {
+      side = (mine, theirs) => compareValues(mine.measures[name], theirs.measures[name]);
+    } else if (name === level.field) {
+      side = (mine, theirs) => place.get(mine)! - place.get(theirs)!;
+    }
+    if (side === undefined) continue;
+    const compare = side;
+    sorted.sort((mine, theirs) =>
+      sort.descending ? -compare(mine, theirs) : compare(mine, theirs),
+    );
+  }
+  return sorted;
+}
+
+/**
+ * The groups one level splits the rows into, folded, filtered by `where_measures` and ordered —
+ * every one of them: the page, when there is one, is cut by the caller.
+ */
+function folded<T>(
   rows: readonly T[],
   grouping: Grouping<T>,
   criteria: Criteria<T>,
-  levels: readonly Level<T>[],
+  level: Level<T>,
   meta: Meta,
-): Bucket<T>[] {
-  const [level, ...rest] = levels;
-  if (level === undefined) return [];
-
+): Folded<T>[] {
   const held = new Map<string, { value: unknown; range: Range | undefined; rows: T[] }>();
   for (const row of rows) {
     const raw = (row as AnyRecord)[level.field];
@@ -83,8 +134,8 @@ function tree<T>(
         ? cutTo(raw, level.grain)
         : raw;
     const key = keyOf(value);
-    const bucket = held.get(key);
-    if (bucket === undefined) {
+    const group = held.get(key);
+    if (group === undefined) {
       // The range is read off the RAW value, while it is still an instant. The label the
       // bucket carries — "2026-01" — is not one, so a range read back from it would be
       // nothing at all, and the bucket would open on an equality that matches no row.
@@ -94,7 +145,7 @@ function tree<T>(
         rows: [row],
       });
     } else {
-      bucket.rows.push(row);
+      group.rows.push(row);
     }
   }
 
@@ -107,51 +158,26 @@ function tree<T>(
     }
   }
 
-  const buckets: Bucket<T>[] = [];
-  for (const { value, range, rows: mine } of held.values()) {
-    const numbers =
-      mine.length > 0
-        ? measured(mine, grouping.measures)
+  const groups: Folded<T>[] = [];
+  for (const group of held.values()) {
+    const measures =
+      group.rows.length > 0
+        ? measured(group.rows, grouping.measures)
         : Object.fromEntries(
             Object.entries(grouping.measures ?? {}).map(([name, one]) => [
               name,
               emptyMeasure(one),
             ]),
           );
-
     if (grouping.where_measures !== undefined) {
       // `having` reads the numbers the group folded, plus `count` — never the rows' own
       // fields, which is what `where` is for.
-      const answered = { count: mine.length, ...numbers };
+      const answered = { [GROUP_COUNT]: group.rows.length, ...measures };
       if (!matches(answered as AnyRecord, grouping.where_measures as Expression)) continue;
     }
-
-    // The reading that opens this bucket. The grouping is cleared: opening a bucket lists its
-    // rows, and a criteria that still asked to group would count them again instead.
-    // A part cannot be opened: «every March» is not a condition on the date, so the bucket keeps
-    // its parent's criteria and says so instead of pointing at rows that are not its own.
-    const opens: Criteria<T> = {
-      ...(level.part
-        ? criteria
-        : merge<T>(criteria, { selection: conditionFor(level, value, range) })),
-      grouping: {},
-    };
-    const { ids, cursor } = pageOfIds(mine, criteria, meta);
-
-    buckets.push({
-      field: level.field,
-      value,
-      count: mine.length,
-      measures: numbers,
-      criteria: opens,
-      ids,
-      cursor,
-      groups: tree(mine, grouping, opens, rest, meta),
-      ...(level.part ? { openable: false } : {}),
-    });
+    groups.push({ ...group, measures });
   }
-
-  return paged(ordered(buckets, grouping as Grouping), grouping as Grouping);
+  return ordered(groups, grouping as Grouping, level as Level);
 }
 
 /**
@@ -198,67 +224,137 @@ function pageOfIds<T>(
   };
 }
 
-/** The buckets of one level, in the order the grouping asked for. */
-function ordered<T>(buckets: Bucket<T>[], grouping: Grouping): Bucket<T>[] {
-  const sorted = [...buckets];
-  if (grouping.order === undefined || grouping.order.length === 0) {
-    sorted.sort((mine, theirs) => byValue(mine.value, theirs.value));
-    return sorted;
-  }
-  for (const sort of [...grouping.order].reverse()) {
-    sorted.sort((mine, theirs) => {
-      const side = compareByName(mine, theirs, sort.field);
-      return sort.descending ? -side : side;
-    });
-  }
-  return sorted;
-}
-
 /**
- * Two buckets by what they are ordered by: their count, one of their folds, or their own
- * value — which is compared as text, because a level splits by whatever the column holds.
+ * One group as the bucket a client reads, with the levels below it.
+ *
+ * Context: a group above another shows the groups below it, not rows — only the deepest level
+ * reads the ids of its first page and the cursor to go on, as the database does.
  */
-function compareByName<T>(mine: Bucket<T>, theirs: Bucket<T>, name: string): number {
-  if (name === "count") return compareValues(mine.count, theirs.count);
-  if (mine.measures !== undefined && name in mine.measures) {
-    return compareValues(mine.measures[name], theirs.measures?.[name]);
-  }
-  return byValue(mine.value, theirs.value);
+function opened<T>(
+  group: Folded<T>,
+  grouping: Grouping<T>,
+  criteria: Criteria<T>,
+  level: Level<T>,
+  rest: readonly Level<T>[],
+  meta: Meta,
+): Bucket<T> {
+  // The reading that opens this bucket. The grouping is cleared: opening a bucket lists its
+  // rows, and a criteria that still asked to group would count them again instead.
+  // A part cannot be opened: «every March» is not a condition on the date, so the bucket keeps
+  // its parent's criteria and says so instead of pointing at rows that are not its own.
+  const opens: Criteria<T> = {
+    ...(level.part
+      ? criteria
+      : merge<T>(criteria, { selection: conditionFor(level, group.value, group.range) })),
+    grouping: {},
+  };
+  const { ids, cursor } =
+    rest.length === 0 ? pageOfIds(group.rows, criteria, meta) : { ids: [], cursor: null };
+
+  return {
+    field: level.field,
+    value: group.value,
+    count: group.rows.length,
+    measures: group.measures,
+    criteria: opens,
+    ids,
+    cursor,
+    groups: tree(group.rows, grouping, opens, rest, meta),
+    ...(level.part ? { openable: false } : {}),
+  };
 }
 
-/** Bucket values as text, with the empty ones last. */
-function byValue(mine: unknown, theirs: unknown): number {
-  if (missing(mine) && missing(theirs)) return 0;
-  if (missing(mine)) return 1;
-  if (missing(theirs)) return -1;
-  // Numbers are numbers, as in SQL: the group 10 follows 9.
-  if (typeof mine === "number" && typeof theirs === "number") return mine - theirs;
-  return compareValues(asText(mine), asText(theirs));
+/** Every group of the levels given, whole: the page of a grouping cuts its first level only. */
+function tree<T>(
+  rows: readonly T[],
+  grouping: Grouping<T>,
+  criteria: Criteria<T>,
+  levels: readonly Level<T>[],
+  meta: Meta,
+): Bucket<T>[] {
+  const [level, ...rest] = levels;
+  if (level === undefined) return [];
+  return folded(rows, grouping, criteria, level, meta).map((group) =>
+    opened(group, grouping, criteria, level, rest, meta),
+  );
 }
 
-function asText(value: unknown): string {
-  return value instanceof Date ? value.toISOString() : String(value);
-}
-
-/** How many buckets of this level come back. Without a page, every one of them. */
-function paged<T>(buckets: Bucket<T>[], grouping: Grouping): Bucket<T>[] {
+/** The groups of the first level a grouping's page keeps. Without a page, every one of them. */
+function paged<G>(groups: G[], grouping: Grouping): G[] {
   const pagination = grouping.pagination;
-  if (pagination === undefined) return buckets;
+  if (pagination === undefined) return groups;
   const strategy = pagination.strategy;
   const from = strategy !== undefined && "rows" in strategy ? strategy.rows : 0;
-  const limit = pagination.limit ?? buckets.length;
-  return buckets.slice(from, from + limit);
+  const limit = pagination.limit ?? groups.length;
+  return groups.slice(from, from + limit);
+}
+
+/** A grouping answered: the buckets of its first level's page, and how many groups it makes. */
+export interface Grouped<T = AnyRecord> {
+  buckets: Bucket<T>[];
+
+  /**
+   * How many groups the first level makes after `where_measures`, whatever page `buckets`
+   * holds — what a screen shows as «1–80 of 800 groups». In memory every group is in hand,
+   * so it is always the exact number.
+   */
+  groupsCount: number;
 }
 
 /**
- * The key two rows share when they belong to the same bucket.
+ * The groups a criteria's grouping asks for, over rows already filtered, as
+ * sincpro_framework's memory repository answers them.
  *
- * A `Map` keyed by the value itself would give two buckets for two `Date` objects naming the
- * same instant, and one bucket for the number `1` and the text `"1"`.
+ * Context: the page cuts the FIRST level only; the levels below come whole for the groups on
+ * the page, and only the deepest level carries the ids and cursor of its rows.
+ *
+ * 1. Refuse what the levels cannot answer (a part with a page of rows, a fill with a filter
+ *    or a page over the groups).
+ * 2. Fold, filter and order every group of the first level, and count them.
+ * 3. Final: cut the page and open each group on it, level by level.
+ *
+ * @example
+ * // simple: one level, every group
+ * groupsOf(rows, criteria().groupBy("encoding").value, meta);
+ *
+ * @example
+ * // medium: the second page of 10 groups, by count, with how many there are in all
+ * groupsOf(rows, criteria().groupBy("encoding").orderGroups("-count").limitGroups(10).offsetGroups(10).value, meta);
+ *
+ * @example
+ * // complex: two levels and a page of rows — ids only on the producers, the deepest level
+ * groupsOf(rows, criteria().groupBy("encoding", "producer_id").limitGroups(5).limit(20).value, meta);
  */
-function keyOf(value: unknown): string {
-  if (missing(value)) return "null:";
-  if (value instanceof Date) return `datetime:${value.toISOString()}`;
-  if (typeof value === "object") return `json:${JSON.stringify(value)}`;
-  return `${typeof value}:${String(value)}`;
+export function groupsOf<T = AnyRecord>(
+  rows: readonly T[],
+  criteria: Criteria<T>,
+  meta: Meta,
+): Grouped<T> {
+  const grouping = criteria.grouping;
+  const [level, ...rest] = grouping?.group_by ?? [];
+  if (grouping === undefined || level === undefined) return { buckets: [], groupsCount: 0 };
+  refuseWhatCannotBeAnswered(criteria, grouping);
+
+  const first = folded(rows, grouping, criteria, level, meta);
+  return {
+    buckets: paged(first, grouping as Grouping).map((group) =>
+      opened(group, grouping, criteria, level, rest, meta),
+    ),
+    groupsCount: first.length,
+  };
+}
+
+/**
+ * The buckets a criteria's grouping asks for, over rows already filtered — {@link groupsOf}
+ * without the count of groups.
+ *
+ * @example
+ * bucketsOf(rows, criteria().groupBy("encoding").measures({ rows: measure.sum("row_count") }).value, meta);
+ */
+export function bucketsOf<T = AnyRecord>(
+  rows: readonly T[],
+  criteria: Criteria<T>,
+  meta: Meta,
+): Bucket<T>[] {
+  return groupsOf(rows, criteria, meta).buckets;
 }

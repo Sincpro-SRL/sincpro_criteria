@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Meta } from "@sincpro/criteria";
-import { criteria, measure, readFilter, selection, validate } from "@sincpro/criteria";
+import {
+  criteria,
+  InvalidCriteria,
+  measure,
+  readFilter,
+  selection,
+  validate,
+} from "@sincpro/criteria";
 
 import type { Dataset } from "./fixtures";
 import { datasetMeta } from "./fixtures";
@@ -137,6 +144,55 @@ describe("what the server would refuse outright", () => {
       datasetMeta,
     );
     assert.equal(refused[0]?.reason, "unknown_total");
+    assert.equal(
+      refused[0]?.message,
+      "'pages' is not something a group folded; `where_measures` reads count, rows — " +
+        "a filter over the rows is `where`",
+      "the framework's own words",
+    );
+  });
+
+  it("names a grouping order that is no level, no total and not count", () => {
+    const { refused } = validate(
+      criteria<Dataset>().groupBy("encoding").orderGroups("name"),
+      datasetMeta,
+    );
+    assert.equal(refused[0]?.reason, "unknown_total");
+    assert.equal(
+      refused[0]?.message,
+      "a grouping is ordered by a level, by a total or by count; 'name' is none of those",
+    );
+  });
+
+  it("says nothing about a grouping order by a level, a total or count", () => {
+    const { refused } = validate(
+      criteria<Dataset>()
+        .groupBy("encoding", "producer_id")
+        .measures({ rows: measure.sum("row_count") })
+        .orderGroups("-count", "rows", "producer_id"),
+      datasetMeta,
+    );
+    assert.deepEqual(refused, []);
+  });
+
+  it("refuses a measure named count, which every group already answers", () => {
+    const written = {
+      grouping: {
+        group_by: [{ field: "encoding" }],
+        measures: { count: measure.sum("row_count") },
+      },
+    };
+    const { refused } = validate(written, datasetMeta);
+    assert.equal(refused[0]?.reason, "reserved_total");
+    assert.equal(
+      refused[0]?.message,
+      "'count' is how many rows a group holds; name the measure otherwise",
+    );
+    assert.throws(
+      () => criteria<Dataset>().measures({ count: measure.sum("row_count") }),
+      InvalidCriteria,
+      "and the builder fails on the line that wrote it",
+    );
   });
 
   it("says nothing about a having that reads count or a total it folds", () => {

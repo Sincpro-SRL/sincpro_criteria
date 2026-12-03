@@ -237,12 +237,14 @@ describe("one reading that says everything at once", () => {
     assert.equal(next[0]!.value, "PUR", "counted, because a group has no row to resume past");
   });
 
-  it("reaches the rows' page inside every group, in the rows' order", () => {
-    const groups = answerGroups<Invoice>(rows, reading, meta).rows;
-    const [sal] = groups;
+  it("reaches the rows' page inside every group of the deepest level, in the rows' order", () => {
+    const [sal] = answerGroups<Invoice>(rows, reading, meta).rows;
+    assert.deepEqual(sal!.ids, [], "a group above another shows its groups, not rows");
+    assert.equal(sal!.cursor, null);
 
-    assert.deepEqual(sal!.ids, ["f7", "f5"], "two ids, newest first");
-    assert.ok(sal!.cursor, "and where the next page inside the group starts");
+    const january = sal!.groups?.[0];
+    assert.deepEqual(january!.ids, ["f5", "f2"], "two ids, newest first");
+    assert.ok(january!.cursor, "and where the next page inside the group starts");
   });
 
   it("gives every group the criteria that opens it, filter included", () => {

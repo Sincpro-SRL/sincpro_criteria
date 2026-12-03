@@ -307,6 +307,12 @@ export interface Measure<T = AnyRecord> {
   argument?: number;
 }
 
+/**
+ * The name every group answers without being asked: how many rows it holds. A measure may not
+ * take it, and `where_measures` and a grouping's `order` read it beside the measures.
+ */
+export const GROUP_COUNT = "count";
+
 /** How a result set is split when it is counted rather than listed. */
 export interface Grouping<T = AnyRecord> {
   /** The levels the set is split by, one statement each. */
@@ -325,17 +331,24 @@ export interface Grouping<T = AnyRecord> {
   where_measures?: Expression;
 
   /**
-   * How the GROUPS of each level come back: by the level's own field, by a name in `measures`,
-   * or by `count`. `Criteria.order` orders the rows, and with a page asked for it decides
-   * which rows each group shows first.
+   * How the GROUPS of each level come back: by a level's field, by a name in `measures` or by
+   * `count`. A level's field orders that level's groups and leaves the other levels as they
+   * were. The groups' own value always breaks what is left tied — ascending — so a page of
+   * groups is the same page every time it is asked. Any other name is refused. It orders the
+   * GROUPS; `Criteria.order` orders the rows, and with a page asked for it decides which rows
+   * each group shows first.
    */
   order?: Sort[];
 
   /**
    * How many groups of the FIRST level come back, and from where. Omitted, every group comes
-   * back. When a page is asked for, deeper levels answer only for the groups that survived
-   * it, and every bucket of the deepest level also carries the `ids` and `cursor` of its own
-   * rows — see `Bucket`.
+   * back. When a page is asked for, the deeper levels answer whole, and only for the groups
+   * that survived it; the answer says how many groups the first level makes in all
+   * (`groups_count`). The level below is paged by opening a group: `bucket.criteria` grouped
+   * by that level, where it is the first.
+   *
+   * A page and not a keyset: ordering by an aggregate has no stable key to resume from, so
+   * `{rows}` is the honest strategy here and no cursor is minted.
    */
   pagination?: Pagination;
 }
