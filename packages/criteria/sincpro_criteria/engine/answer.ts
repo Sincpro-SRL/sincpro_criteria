@@ -3,7 +3,7 @@ import { plain } from "@sincpro/criteria/criteria/builder";
 import type { AnyRecord } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { filtered } from "@sincpro/criteria/engine/evaluate";
-import { bucketsOf } from "@sincpro/criteria/engine/group";
+import { groupsOf } from "@sincpro/criteria/engine/group";
 import { masked } from "@sincpro/criteria/engine/mask";
 import { paginate } from "@sincpro/criteria/engine/paginate";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
@@ -54,7 +54,8 @@ export function answer<T = AnyRecord>(
  *
  * A grouped answer is a page of buckets — the engine gives them a field name of their own and
  * the same envelope around them — so this is the same shape as {@link answer}, with `rows`
- * holding the buckets of the first level.
+ * holding the buckets of the first level's page and `groupsCount` how many groups it makes in
+ * all. Every group is in hand here, so that count is always exact.
  *
  * @throws {InvalidCriteria} when the criteria asks for something the model refuses.
  */
@@ -67,11 +68,13 @@ export function answerGroups<T = AnyRecord>(
   if (refused.length > 0) throw new InvalidCriteria(refused[0]!.message);
 
   const matching = filtered(rows, criteria.selection, meta);
+  const { buckets, groupsCount } = groupsOf(matching, criteria, meta);
   return {
-    rows: bucketsOf(matching, criteria, meta),
+    rows: buckets,
     cursor: null,
     count: criteria.count === "none" ? null : { value: matching.length, exact: true },
     meta,
     dropped,
+    groupsCount,
   };
 }

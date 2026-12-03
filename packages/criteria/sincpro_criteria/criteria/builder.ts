@@ -13,6 +13,7 @@ import type {
   Sort,
   Specification,
 } from "@sincpro/criteria/criteria/grammar";
+import { GROUP_COUNT, InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { readMeasure } from "@sincpro/criteria/criteria/measure";
 import { merge as mergeCriterias } from "@sincpro/criteria/criteria/merge";
 import { parseOrder } from "@sincpro/criteria/criteria/order";
@@ -262,16 +263,22 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    *   .measures({ total_rows: measure.sum("row_count"), avg_rows: measure.avg("row_count") })
    *   .whereMeasures(["total_rows", ">", 200])
    *   .orderGroups("-total_rows")
-   *   .limitGroups(2) // at most 2 groups at THIS level, offset-paged, no cursor
-   *   .limit(2) // at most 2 row ids per surviving group, cursor-paged
+   *   .limitGroups(2) // at most 2 encodings, the FIRST level — offset-paged, no cursor
+   *   .limit(2) // at most 2 row ids per producer, the DEEPEST level — cursor-paged
    */
   measures<Named extends string>(
     numbers: Record<Named, Measure<T>>,
   ): CriteriaBuilder<T, Totals | Named> {
-    // Read here and not on the way out: a percentile with no fraction is a mistake made on
-    // this line, and that is where it should fail.
+    // Read here and not on the way out: a percentile with no fraction — or a measure named
+    // `count`, which every group already answers — is a mistake made on this line, and that
+    // is where it should fail.
     const read: Record<string, Measure<T>> = {};
     for (const [name, one] of Object.entries(numbers) as [string, Measure<T>][]) {
+      if (name === GROUP_COUNT) {
+        throw new InvalidCriteria(
+          `'${GROUP_COUNT}' is how many rows a group holds; name the measure otherwise`,
+        );
+      }
       read[name] = readMeasure<T>(one);
     }
     return this.with<Totals | Named>({
@@ -319,8 +326,13 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
   }
 
   /**
-   * The order the GROUPS come back in — by a field of the record, by a number this criteria
+   * The order the GROUPS come back in — by a level's field, by a number this criteria
    * measured, or by `count`, with `-` for descending.
+   *
+   * Every level reads the same order: `count` and a measure order each level's groups, and a
+   * level's field orders that level only. Whatever is left tied falls by the groups' own value,
+   * ascending, so a page of groups is the same page every time it is asked. A name that is
+   * none of those is refused by {@link validate} and by the engine.
    *
    * Not to be confused with {@link CriteriaBuilder.order}, which orders the ROWS: with a page
    * asked for, that one decides which rows each bucket shows first.
@@ -351,8 +363,11 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    * group does.
    *
    * Groups are paged by counting and never by a cursor, and the engine is explicit about why:
-   * ordering by an aggregate leaves no stable row to resume from. The deeper levels answer
-   * only for the groups that survived this page.
+   * ordering by an aggregate leaves no stable row to resume from. The deeper levels come
+   * whole, and only for the groups that survived this page; a level below is paged by opening
+   * a group — `bucket.criteria` grouped by that level, where it is the first. The answer says
+   * how many groups there are in all (`Page.groupsCount`), so a screen can offer «more groups»
+   * with {@link CriteriaBuilder.offsetGroups}.
    *
    * @example
    * // simple
@@ -369,7 +384,7 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    *   .measures({ total: measure.sum("row_count") })
    *   .orderGroups("-total")
    *   .limitGroups(2) // keeps p2 and null — "p1" is gone from the answer entirely
-   *   .limit(2); // AND at most 2 row ids inside each of p2 and null
+   *   .limit(2); // AND at most 2 row ids inside each of p2 and null — the deepest level
    * // → [{ value: "p2", count: 2, ... }, { value: null, count: 1, ... }] — no "p1" anywhere
    */
   limitGroups(groups: number): CriteriaBuilder<T, Totals> {
@@ -383,10 +398,20 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    *
    * There is no cursor here, and that is the engine's own decision: a cursor names a ROW, and
    * a group is a number over many rows — order the groups by a measure and one of them moves
-   * as soon as a row changes, so there is nothing to resume past.
+   * as soon as a row changes, so there is nothing to resume past. The answer says how many
+   * groups the first level makes in all (`Page.groupsCount`), which is what «more groups» is
+   * offered by.
    *
    * @example
+   * // simple
    * .orderGroups("-count").limitGroups(10).offsetGroups(20) // the third page of ten
+   *
+   * @example
+   * // medium: «more groups» — the next page of a level, while the answer says there are more
+   * const shown = offset + tree.buckets.length;
+   * if (tree.groupsCount !== null && shown < tree.groupsCount) {
+   *   await tree.refine(criteria(tree.criteria).offsetGroups(shown));
+   * }
    */
   offsetGroups(groups: number): CriteriaBuilder<T, Totals> {
     return this.withGrouping({

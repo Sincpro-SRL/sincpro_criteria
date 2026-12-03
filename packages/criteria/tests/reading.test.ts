@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Criteria, Page, Source } from "@sincpro/criteria";
-import { criteria, fromRows, InvalidCriteria, resource, searchOver } from "@sincpro/criteria";
+import {
+  criteria,
+  fromRows,
+  groupsFrom,
+  InvalidCriteria,
+  resource,
+  resumingFrom,
+  searchOver,
+} from "@sincpro/criteria";
 
 import type { Dataset } from "./fixtures";
 import { datasetMeta } from "./fixtures";
@@ -361,5 +369,81 @@ describe("a reading born with a page read on the server", () => {
 
     assert.equal(asked(), 1);
     assert.equal(reading.rows.length, 2);
+  });
+});
+
+describe("a page of groups, walked as a screen walks it", () => {
+  it("a page of groups and how many, more groups, a group opened a level down, its rows", async () => {
+    const shelf = datasets();
+    const tree = shelf.group(
+      criteria<Dataset>()
+        .order("dataset_id")
+        .limit(1)
+        .groupBy("encoding")
+        .orderGroups("-count")
+        .limitGroups(1),
+    );
+
+    // A page of groups, and how many there are in all.
+    await tree.load();
+    assert.deepEqual(
+      tree.buckets.map((one) => [one.value, one.count]),
+      [["utf-8", 3]],
+    );
+    assert.equal(tree.groupsCount, 2);
+    const [utf8] = tree.buckets;
+
+    // «More groups»: counted past the ones on screen, never by a cursor.
+    const more = shelf.group(
+      criteria<Dataset>(tree.criteria).offsetGroups(tree.buckets.length),
+    );
+    await more.load();
+    assert.deepEqual(
+      more.buckets.map((one) => one.value),
+      ["latin-1"],
+    );
+    assert.equal(more.groupsCount, 2, "and nothing after it");
+
+    // Opening a group a level down: its criteria, grouped by the next level.
+    const months = tree.drill(utf8!, { field: "registered_at", grain: "month" });
+    await months.load();
+    assert.deepEqual(
+      months.buckets.map((one) => [one.value, one.count]),
+      [
+        ["2026-01", 2],
+        ["2026-02", 1],
+      ],
+    );
+    assert.equal(months.groupsCount, 2);
+    const [january] = months.buckets;
+    assert.deepEqual(january!.ids, ["d1"], "the deepest level carries its first page");
+
+    // The rows of the group, by its cursor.
+    const next = await shelf.page(resumingFrom(january!.criteria, january!.cursor ?? null));
+    assert.deepEqual(
+      next.rows.map((one) => one.dataset_id),
+      ["d2"],
+    );
+  });
+
+  it("reads how many groups a server counted, and starts a level with it", () => {
+    const wire = {
+      cursor: null,
+      count: { value: 5, exact: true },
+      model_version: "v1",
+      dropped: [],
+      groups: [],
+      groups_count: 7,
+      datasets: [],
+    };
+    const page = groupsFrom<Dataset>(wire, datasetMeta);
+    assert.equal(page.groupsCount, 7);
+    assert.equal(
+      datasets().group(criteria<Dataset>().groupBy("encoding"), { page }).groupsCount,
+      7,
+    );
+
+    const untold = { ...wire, groups_count: undefined };
+    assert.equal(groupsFrom<Dataset>(untold, datasetMeta).groupsCount, null);
   });
 });

@@ -406,6 +406,114 @@ describe("grouping", () => {
   });
 });
 
+describe("grouping, as sincpro_framework answers it", () => {
+  const byProducer = criteria<Dataset>().groupBy("encoding", "producer_id");
+
+  it("pages the first level only; the levels below come whole for its groups", () => {
+    const page = answerGroups(rows, byProducer.limitGroups(1), datasetMeta);
+    assert.deepEqual(
+      page.rows.map((one) => one.value),
+      ["latin-1"],
+    );
+    assert.deepEqual(
+      page.rows[0]!.groups?.map((one) => one.value),
+      ["p1", "p2"],
+      "a page of one group is not a page of one producer",
+    );
+  });
+
+  it("gives ids and a cursor to the deepest level only", () => {
+    const page = answerGroups(rows, byProducer.order("dataset_id").limit(1), datasetMeta);
+    const utf8 = page.rows.find((one) => one.value === "utf-8")!;
+    assert.deepEqual(utf8.ids, [], "a group above another shows its groups, not rows");
+    assert.equal(utf8.cursor, null);
+
+    const p1 = utf8.groups!.find((one) => one.value === "p1")!;
+    assert.deepEqual(p1.ids, ["d1"]);
+    assert.equal(p1.cursor, null, "its only row is on the page");
+  });
+
+  it("breaks a tie by the groups' own value, whatever order the rows came in", () => {
+    // Reversed, the rows meet p2 before p1: a tie on count must not keep that order.
+    const page = answerGroups(
+      [...rows].reverse(),
+      criteria<Dataset>().groupBy("producer_id").orderGroups("-count"),
+      datasetMeta,
+    );
+    assert.deepEqual(
+      page.rows.map((one) => [one.value, one.count]),
+      [
+        ["p1", 2],
+        ["p2", 2],
+        [null, 1],
+      ],
+    );
+  });
+
+  it("orders by a level's field that level only, and leaves the others by value", () => {
+    const page = answerGroups(rows, byProducer.orderGroups("-producer_id"), datasetMeta);
+    assert.deepEqual(
+      page.rows.map((one) => one.value),
+      ["latin-1", "utf-8"],
+      "the encodings are not ordered by the producer",
+    );
+    assert.deepEqual(
+      page.rows[1]!.groups?.map((one) => one.value),
+      [null, "p2", "p1"],
+      "the producers, descending — the empty one was last ascending",
+    );
+  });
+
+  it("says how many groups the first level makes, whatever the page holds", () => {
+    const every = answerGroups(rows, criteria<Dataset>().groupBy("producer_id"), datasetMeta);
+    assert.equal(every.groupsCount, 3);
+
+    const kept = criteria<Dataset>().groupBy("producer_id").whereMeasures(["count", ">", 1]);
+    assert.equal(answerGroups(rows, kept.limitGroups(1), datasetMeta).groupsCount, 2);
+
+    const past = answerGroups(rows, kept.limitGroups(1).offsetGroups(5), datasetMeta);
+    assert.deepEqual(past.rows, []);
+    assert.equal(past.groupsCount, 2, "past the end, still every group there is");
+  });
+
+  it("refuses a name no group answers, as the framework does", () => {
+    assert.throws(
+      () =>
+        answerGroups(
+          rows,
+          criteria<Dataset>().groupBy("encoding").orderGroups("name"),
+          datasetMeta,
+        ),
+      /a grouping is ordered by a level, by a total or by count; 'name' is none of those/,
+    );
+    assert.throws(
+      () =>
+        answerGroups(
+          rows,
+          criteria<Dataset>()
+            .groupBy("encoding")
+            .whereMeasures(["size" as never, ">", 1]),
+          datasetMeta,
+        ),
+      /'size' is not something a group folded/,
+    );
+    assert.throws(
+      () =>
+        answerGroups<Dataset>(
+          rows,
+          {
+            grouping: {
+              group_by: [{ field: "encoding" }],
+              measures: { count: measure.sum<Dataset>("row_count") },
+            },
+          },
+          datasetMeta,
+        ),
+      /'count' is how many rows a group holds; name the measure otherwise/,
+    );
+  });
+});
+
 describe("the grain", () => {
   it("cuts a date down to the label the engine writes", () => {
     const at = "2026-03-14T15:09:26.000Z";

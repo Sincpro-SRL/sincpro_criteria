@@ -47,16 +47,19 @@ export interface Bucket<T = AnyRecord> {
   criteria: Criteria<T>;
 
   /**
-   * The identities of this bucket's first page, in the criteria's order; empty unless the
-   * criteria asked for a page. Ids and not records: light enough for thousands of buckets,
-   * stable enough to select, compare and open later.
+   * The identities of this bucket's first page, in the criteria's order — only on the DEEPEST
+   * level, and only when the criteria asked for a page. A bucket above another shows the
+   * groups below it, not rows, so its `ids` are empty. Ids and not records: light enough for
+   * thousands of buckets, stable enough to select, compare and open later.
    */
   ids?: unknown[];
 
-  /** Where the next page inside this bucket starts; `null` when there is none. */
+  /** Where the next page inside this bucket starts; `null` when there is none, and always
+   * on a level that has another below it. */
   cursor?: string | null;
 
-  /** The level below, when the grouping named one. Empty on the deepest level. */
+  /** The level below, when the grouping named one — every one of its groups, unpaged. Empty
+   * on the deepest level. */
   groups?: Bucket<T>[];
 
   /**
@@ -126,6 +129,13 @@ export interface Envelope {
    * sincpro_framework's `Search` answers them on the same route since 3.37.2.
    */
   groups?: Bucket[];
+
+  /**
+   * How many groups the first level makes — after `where_measures`, whatever page of them
+   * `groups` holds: what a screen shows as «1–80 of 800 groups» and offers «more groups» by.
+   * Written only beside `groups`.
+   */
+  groups_count?: number | null;
 }
 
 /**
@@ -161,6 +171,12 @@ export interface Page<T> {
   dropped: Dropped[];
   /** The version of the model the server answered with; absent for a page built in memory. */
   version?: string | null;
+
+  /**
+   * On a page of groups only: how many groups the first level makes in all, whatever page of
+   * them `rows` holds — the envelope's `groups_count`. `null` when the answer did not say.
+   */
+  groupsCount?: number | null;
 }
 
 /** An answer whose records field is not known in advance. */
@@ -173,6 +189,7 @@ const ENVELOPE_FIELDS: ReadonlySet<string> = new Set([
   "dropped",
   "missing",
   "groups",
+  "groups_count",
 ]);
 
 /**
@@ -205,8 +222,9 @@ export function pageFrom<T>(
  *
  * Read by their name, `groups`, never by their place in the answer: the records beside them
  * are what the store answered for the same criteria (on SQL, the first of every group). Groups
- * are paged by offset (`limitGroups`), so the records' cursor is not theirs — as
- * `answerGroups` answers in memory. An answer that grouped nothing holds no groups.
+ * are paged by offset (`limitGroups`, `offsetGroups`), so the records' cursor is not theirs —
+ * how many there are in all is `groups_count`, as `answerGroups` answers in memory. An answer
+ * that grouped nothing holds no groups.
  *
  * @example
  * const source = {
@@ -225,6 +243,7 @@ export function groupsFrom<T>(
     meta,
     dropped: answer.dropped ?? [],
     version: answer.model_version ?? null,
+    groupsCount: answer.groups_count ?? null,
   };
 }
 
