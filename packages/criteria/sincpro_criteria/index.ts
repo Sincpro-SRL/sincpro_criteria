@@ -55,6 +55,7 @@ export type {
 export {
   DYNAMIC_KINDS,
   GRAINS,
+  GROUP_COUNT,
   InvalidCriteria,
   isGrain,
   isOperator,

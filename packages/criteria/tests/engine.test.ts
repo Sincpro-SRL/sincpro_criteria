@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { criteria, InvalidCriteria, matching, measure, type Meta } from "@sincpro/criteria";
+import {
+  criteria,
+  GROUP_COUNT,
+  InvalidCriteria,
+  matching,
+  measure,
+  type Meta,
+} from "@sincpro/criteria";
 import {
   answer,
   answerGroups,
@@ -474,6 +481,21 @@ describe("grouping, as sincpro_framework answers it", () => {
     const past = answerGroups(rows, kept.limitGroups(1).offsetGroups(5), datasetMeta);
     assert.deepEqual(past.rows, []);
     assert.equal(past.groupsCount, 2, "past the end, still every group there is");
+  });
+
+  it("orders groups by their count under the name the public entry exports", () => {
+    // `GROUP_COUNT` from the package's own door: a caller that orders or filters by the count
+    // writes the name once, never «count» again by hand.
+    const page = answerGroups(
+      rows,
+      criteria<Dataset>().groupBy("producer_id").orderGroups(`-${GROUP_COUNT}`),
+      datasetMeta,
+    );
+    const counts = page.rows.map((one) => one.count);
+    assert.deepEqual(
+      counts,
+      [...counts].sort((a, b) => b - a),
+    );
   });
 
   it("refuses a name no group answers, as the framework does", () => {
