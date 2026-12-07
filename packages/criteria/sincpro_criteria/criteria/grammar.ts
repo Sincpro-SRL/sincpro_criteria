@@ -13,6 +13,17 @@ export type AnyRecord = Record<string, unknown>;
 export type Fields<T> = Extract<keyof T, string>;
 
 /**
+ * A field a grouping level splits by: one of the record's own, or a path through its to-one
+ * relations (`customer.country`, `customer.name`).
+ *
+ * {@link Fields} is only the record's own keys, and a path is not one of them. When the record
+ * type is {@link AnyRecord} there are no keys to check against, so a path is any string. An
+ * empty step (`customer.`) is not a path; {@link readFieldPath} refuses it.
+ */
+export type GroupField<T> =
+  string extends Fields<T> ? string : Fields<T> | `${Fields<T>}.${string}`;
+
+/**
  * The units a {@link Span} counts in, as the engine spells them. Plural, because a span says
  * how MANY: `{days: -30}`.
  */
@@ -243,7 +254,14 @@ export function isGrain(written: string): written is Grain {
 
 /** One level of grouping: the field it splits by, and how. */
 export interface Level<T = AnyRecord> {
-  field: Fields<T>;
+  /**
+   * The field this level splits by, or a path of to-one relations (`customer.country`).
+   *
+   * A path that ends at a relation splits by the record it refers to: the group's value is
+   * that record's key and its name is the bucket's `display`. Only a store that holds the
+   * relations answers a path. An empty step is refused.
+   */
+  field: GroupField<T>;
 
   /** Cuts a date into ranges of time (`2026-03`). */
   grain?: Grain | null;
@@ -401,4 +419,36 @@ export class InvalidCriteria extends Error {
     super(message);
     this.name = "InvalidCriteria";
   }
+}
+
+/**
+ * The caller's code asked the engine for something only another store can answer.
+ *
+ * A path is a valid level — the database groups by it — and a memory store has no relations
+ * to follow. That is not a criteria the grammar rejects ({@link InvalidCriteria}): running it
+ * again fails the same way until the call stops asking memory to guess a join.
+ */
+export class ProgrammingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProgrammingError";
+  }
+}
+
+/**
+ * The steps of a grouping field. An empty step names nothing, so it is refused the way the
+ * server refuses it, before a store tries to follow it.
+ *
+ * @example
+ * readFieldPath("customer.country"); // ["customer", "country"]
+ * readFieldPath("customer."); // InvalidCriteria
+ */
+export function readFieldPath(field: string): string[] {
+  const steps = field.split(".");
+  if (steps.some((step) => step.length === 0)) {
+    throw new InvalidCriteria(
+      `'${field}' is not a path of fields; write it as \`customer.country\``,
+    );
+  }
+  return steps;
 }

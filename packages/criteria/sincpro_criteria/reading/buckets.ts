@@ -135,7 +135,8 @@ export class Buckets<T = AnyRecord> extends Store<BucketsState<T>> {
    * The rows of one bucket, as a reading of its own.
    *
    * It is not loaded yet: the caller decides when, because a bucket is usually opened by a
-   * click.
+   * click. The criteria is the bucket's, including a path's `through` and the empty group's
+   * `not(through(... is not null))`. It is not rebuilt from `field` and `value`.
    */
   open(bucket: Bucket<T>): Reading<T> {
     return new Reading<T>(this.source, bucket.criteria);

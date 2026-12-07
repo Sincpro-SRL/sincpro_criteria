@@ -30,6 +30,7 @@ export type {
   FromContext,
   FromField,
   Grain,
+  GroupField,
   Grouping,
   Level,
   Measure,
@@ -64,6 +65,8 @@ export {
   OPERATORS,
   PARTS,
   PERIODS,
+  ProgrammingError,
+  readFieldPath,
   UNITS,
 } from "@sincpro/criteria/criteria/grammar";
 

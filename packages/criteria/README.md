@@ -410,6 +410,17 @@ const rows = tree.open(tree.buckets[0]); // the bucket's rows, as a reading
 const months = tree.drill(tree.buckets[0], ["registered_at", "month"]);
 ```
 
+A level may name a path of to-one relations (`customer.country`, `customer.name`). The bucket's
+`value` is the other record's key, and `display` is that record's name in the call's language.
+`display: null` beside a real value means the caller may not read the record or its display
+field: the group is counted and openable, and it has no name. Open it with `bucket.criteria`.
+A path crosses with `through`; the rows the path never reaches are
+`not(through(customer, country is not null))`, not `country = null`. Rebuilding `{field, value}`
+selects different rows. A memory store holds no relations, so grouping by a path or a relation
+throws and the database adapter is what answers it. A measure is checked against the field's
+`aggregates` when the model lists them: a `Money` lists none, because a sum would add across
+currencies.
+
 A grained level is labelled the way the engine labels it — `"2026-01"` — and opens on a range,
 because the rows hold instants and the label holds a month. With an explicit page on the
 criteria, every bucket also carries the `ids` and `cursor` of its own first page.
@@ -427,7 +438,11 @@ criteria<Dataset>().groupBy({ field: "registered_at", part: "month" }); // 1 …
 ```
 
 `part` is `year`, `quarter`, `month`, `iso_week`, `day_of_week` (Monday is 1), `day_of_month` or
-`hour`, always in UTC. A level takes a grain or a part, not both. **A group of a part cannot be
+`hour`. A date-time is cut on the caller's timezone when the engine is given one
+(`America/La_Paz`: an order at 02:00 UTC on 1 December is November); with none, the cut is UTC.
+A calendar date (`2026-12-01`) is the same day in every zone and is never moved. A date-time
+with no value is the empty group (`value: null`), last when the groups rise and first when they
+fall. A level takes a grain or a part, not both. **A group of a part cannot be
 opened**: «every March» is not a condition on the date, so its bucket says `openable: false` and
 carries its parent's `criteria`, and asking for a page of ids per group over one is refused.
 

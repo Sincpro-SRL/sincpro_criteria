@@ -3,7 +3,7 @@ import { plain } from "@sincpro/criteria/criteria/builder";
 import type { AnyRecord } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { filtered } from "@sincpro/criteria/engine/evaluate";
-import { groupsOf } from "@sincpro/criteria/engine/group";
+import { groupsOf, refuseAsMemory } from "@sincpro/criteria/engine/group";
 import { masked } from "@sincpro/criteria/engine/mask";
 import { paginate } from "@sincpro/criteria/engine/paginate";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
@@ -63,12 +63,16 @@ export function answerGroups<T = AnyRecord>(
   rows: readonly T[],
   written: CriteriaFor<T>,
   meta: Meta,
+  zone?: string,
 ): Page<Bucket<T>> {
-  const { criteria, dropped, refused } = validate<T>(plain(written), meta);
+  const asked = plain(written);
+  // Before `validate` drops a to-many level: a memory store refuses the relation by name.
+  refuseAsMemory(asked.grouping, meta);
+  const { criteria, dropped, refused } = validate<T>(asked, meta);
   if (refused.length > 0) throw new InvalidCriteria(refused[0]!.message);
 
   const matching = filtered(rows, criteria.selection, meta);
-  const { buckets, groupsCount } = groupsOf(matching, criteria, meta);
+  const { buckets, groupsCount } = groupsOf(matching, criteria, meta, zone);
   return {
     rows: buckets,
     cursor: null,

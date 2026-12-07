@@ -27,8 +27,16 @@ export interface Axes<T = AnyRecord> {
  *   columns: [{ field: "registered_at", grain: "month" }],
  *   measures: { rows: measure.sum("row_count") },
  * });
+ *
+ * @example
+ * // the month is the caller's; UTC when no zone is passed
+ * pivotOf(rows, { rows: ["encoding"], columns: [["placed_at", "month"]] }, "America/La_Paz");
  */
-export function pivotOf<T = AnyRecord>(rows: readonly T[], axes: Axes<T>): Pivot {
+export function pivotOf<T = AnyRecord>(
+  rows: readonly T[],
+  axes: Axes<T>,
+  zone?: string,
+): Pivot {
   const down = axes.rows.map((one) => readLevel<T>(one));
   const across = axes.columns.map((one) => readLevel<T>(one));
   const measures = axes.measures;
@@ -40,8 +48,8 @@ export function pivotOf<T = AnyRecord>(rows: readonly T[], axes: Axes<T>): Pivot
   const byColumn = new Map<string, T[]>();
 
   for (const record of rows) {
-    const row = keysOf(record, down);
-    const column = keysOf(record, across);
+    const row = keysOf(record, down, zone);
+    const column = keysOf(record, across, zone);
     remember(rowKeys, row);
     remember(columnKeys, column);
 
@@ -94,10 +102,14 @@ function margin<T>(
   return { row, column, count: rows.length, measures: measured(rows, measures) };
 }
 
-function keysOf<T>(record: T, levels: readonly Level<T>[]): unknown[] {
+function keysOf<T>(
+  record: T,
+  levels: readonly Level<T>[],
+  zone: string | undefined,
+): unknown[] {
   return levels.map((level) => {
     const raw = (record as AnyRecord)[level.field];
-    return level.grain ? cutTo(raw, level.grain) : raw;
+    return level.grain ? cutTo(raw, level.grain, zone) : raw;
   });
 }
 

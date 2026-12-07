@@ -45,6 +45,28 @@ describe("what the definition says can be asked", () => {
     assert.ok(grouped.includes("encoding"));
     assert.ok(!grouped.includes("runs"));
   });
+
+  it("offers a to-one the model marks groupable, and never a to-many", () => {
+    const meta: Meta = {
+      ...datasetMeta,
+      fields: {
+        ...datasetMeta.fields,
+        customer: {
+          type: "many2one",
+          nullable: true,
+          sortable: false,
+          ops: [],
+          kind: "relation",
+          groupable: true,
+        },
+        encoding: { ...datasetMeta.fields.encoding!, groupable: false },
+      },
+    };
+    const grouped = fieldsThatGroup(meta);
+    assert.ok(grouped.includes("customer"));
+    assert.ok(!grouped.includes("encoding"));
+    assert.ok(!grouped.includes("runs"));
+  });
 });
 
 describe("the words a screen shows", () => {

@@ -43,6 +43,16 @@ describe("a criteria in a URL", () => {
     assert.throws(() => unpack("not base64 and not json {"), InvalidCriteria);
     assert.throws(() => unpack("[1,2,3]"), InvalidCriteria);
   });
+
+  it("refuses an empty step in a grouping field, the way the server does", () => {
+    assert.throws(
+      () => readCriteria({ grouping: { group_by: [{ field: "customer." }] } }),
+      (error: unknown) =>
+        error instanceof InvalidCriteria &&
+        error.message ===
+          "'customer.' is not a path of fields; write it as `customer.country`",
+    );
+  });
 });
 
 describe("base64url", () => {

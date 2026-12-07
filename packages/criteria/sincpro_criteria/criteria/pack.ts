@@ -17,6 +17,7 @@ import {
   isGrain,
   isPart,
   PARTS,
+  readFieldPath,
 } from "@sincpro/criteria/criteria/grammar";
 import { readMeasure } from "@sincpro/criteria/criteria/measure";
 import { parseOrder } from "@sincpro/criteria/criteria/order";
@@ -193,6 +194,7 @@ function readLevels(value: unknown): Level[] {
         `a level is written {field, grain}; got ${JSON.stringify(one)}`,
       );
     }
+    readFieldPath(level.field);
     const filled = level.fill === true ? { fill: true } : {};
     if (level.grain != null && level.part != null) {
       throw new InvalidCriteria(

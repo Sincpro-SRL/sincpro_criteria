@@ -300,6 +300,40 @@ describe("the criteria that comes back is the one the engine will answer", () =>
     );
     assert.deepEqual(checked.grouping?.group_by, [{ field: "encoding" }]);
   });
+
+  it("keeps a path and a to-one, and refuses an empty step", () => {
+    const { criteria: checked, dropped } = validate(
+      criteria().groupBy("customer.country"),
+      datasetMeta,
+    );
+    assert.deepEqual(dropped, []);
+    assert.deepEqual(checked.grouping?.group_by, [{ field: "customer.country" }]);
+
+    const withCustomer: Meta = {
+      ...datasetMeta,
+      fields: {
+        ...datasetMeta.fields,
+        customer: {
+          type: "many2one",
+          nullable: true,
+          sortable: false,
+          ops: [],
+          kind: "relation",
+        },
+      },
+    };
+    const kept = validate(criteria().groupBy("customer"), withCustomer);
+    assert.deepEqual(kept.dropped, []);
+    assert.deepEqual(kept.criteria.grouping?.group_by, [{ field: "customer" }]);
+
+    assert.throws(
+      () => validate({ grouping: { group_by: [{ field: "customer." }] } }, datasetMeta),
+      (error: unknown) =>
+        error instanceof InvalidCriteria &&
+        error.message ===
+          "'customer.' is not a path of fields; write it as `customer.country`",
+    );
+  });
 });
 
 describe("a blank box in a filter form", () => {

@@ -16,6 +16,8 @@ import type {
   Value,
 } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria, UNITS } from "@sincpro/criteria/criteria/grammar";
+import type { Wall } from "@sincpro/criteria/engine/clock";
+import { instantOf, wallOf } from "@sincpro/criteria/engine/clock";
 import { readInstant } from "@sincpro/criteria/engine/temporal";
 
 /**
@@ -41,17 +43,6 @@ export interface ResolutionContext {
 
   /** What `{"$": "param", "name"}` reads: what the caller supplied for this call. */
   params?: Record<string, unknown>;
-}
-
-/** A moment as the wall clock of a timezone shows it. */
-interface Wall {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-  ms: number;
 }
 
 /** What a value is once its anchor is read: a day with no time, or an instant. */
@@ -91,8 +82,6 @@ const ONE_OF: Record<Grain, Span> = {
   year: { years: 1 },
 };
 
-const formatters = new Map<string, Intl.DateTimeFormat>();
-
 function pad(value: number, width = 2): string {
   return String(value).padStart(width, "0");
 }
@@ -117,83 +106,6 @@ function plain(year: number, month: number, day: number): Wall {
 /** The day a wall clock shows, with no time. */
 function dateOnly(wall: Wall): Wall {
   return plain(wall.year, wall.month, wall.day);
-}
-
-function formatterFor(timeZone: string): Intl.DateTimeFormat {
-  let found = formatters.get(timeZone);
-  if (found === undefined) {
-    try {
-      found = new Intl.DateTimeFormat("en-US", {
-        timeZone,
-        hourCycle: "h23",
-        year: "numeric",
-        month: "numeric",
-        day: "numeric",
-        hour: "numeric",
-        minute: "numeric",
-        second: "numeric",
-      });
-    } catch {
-      throw new InvalidCriteria(`'${timeZone}' is not a timezone name`);
-    }
-    formatters.set(timeZone, found);
-  }
-  return found;
-}
-
-/** What the wall clock of a timezone shows at an instant. */
-function wallOf(at: Date, timeZone: string): Wall {
-  if (timeZone === "UTC") {
-    return {
-      year: at.getUTCFullYear(),
-      month: at.getUTCMonth() + 1,
-      day: at.getUTCDate(),
-      hour: at.getUTCHours(),
-      minute: at.getUTCMinutes(),
-      second: at.getUTCSeconds(),
-      ms: at.getUTCMilliseconds(),
-    };
-  }
-  const read: Record<string, number> = {};
-  for (const part of formatterFor(timeZone).formatToParts(at)) {
-    if (part.type !== "literal") read[part.type] = Number(part.value);
-  }
-  return {
-    year: read.year as number,
-    month: read.month as number,
-    day: read.day as number,
-    hour: read.hour as number,
-    minute: read.minute as number,
-    second: read.second as number,
-    ms: at.getUTCMilliseconds(),
-  };
-}
-
-function asUtcMs(wall: Wall): number {
-  return Date.UTC(
-    wall.year,
-    wall.month - 1,
-    wall.day,
-    wall.hour,
-    wall.minute,
-    wall.second,
-    wall.ms,
-  );
-}
-
-/**
- * The instant a wall clock shows in a timezone.
- *
- * The offset is asked twice, because the first answer is the offset at the guess and the guess
- * may sit on the other side of a clock change from the instant it names.
- */
-function instantOf(wall: Wall, timeZone: string): Date {
-  const guess = asUtcMs(wall);
-  if (timeZone === "UTC") return new Date(guess);
-  const offsetAt = (ms: number): number => asUtcMs(wallOf(new Date(ms), timeZone)) - ms;
-  const first = guess - offsetAt(guess);
-  const second = guess - offsetAt(first);
-  return new Date(second);
 }
 
 function weekdayOf(wall: Wall): number {
