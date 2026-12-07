@@ -338,8 +338,8 @@ export function isFilterable(field: FieldMeta): boolean {
 
 /**
  * Whether this field points at another aggregate. Never offered as the direct target of a
- * filter, an ordering or a grouping level: it is walked through `specification` and filtered
- * by its `identified_by`.
+ * filter or an ordering: it is walked through `specification` and filtered by its
+ * `identified_by`. A to-one may still be a grouping level when the model marks it `groupable`.
  */
 export function isRelational(field: FieldMeta): boolean {
   return RELATIONAL_TYPES.has(field.type);
@@ -377,13 +377,22 @@ export function fieldsThatSort(meta: Meta | null | undefined): string[] {
 }
 
 /**
- * The fields a grouping level may split by: the ones that can be asked about and do not
- * point at another aggregate.
+ * The fields a grouping level may split by.
+ *
+ * A to-many is never one. When the model says `groupable`, that is the answer — a to-one the
+ * server marks groupable is offered, and a field it marks not groupable is not. When it says
+ * nothing, the old rule stands: a field that can be asked about and does not point at another
+ * record.
  */
 export function fieldsThatGroup(meta: Meta | null | undefined): string[] {
   if (meta == null) return [];
   return Object.keys(meta.fields).filter((name) => {
     const field = meta.fields[name]!;
+    if (field.many === true || field.type === "one2many" || field.type === "many2many") {
+      return false;
+    }
+    if (field.groupable === true) return true;
+    if (field.groupable === false) return false;
     return isFilterable(field) && !isRelational(field);
   });
 }

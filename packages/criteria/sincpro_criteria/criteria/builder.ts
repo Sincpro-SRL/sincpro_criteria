@@ -6,6 +6,7 @@ import type {
   Criteria,
   Fields,
   Grain,
+  GroupField,
   Grouping,
   Level,
   Measure,
@@ -13,7 +14,11 @@ import type {
   Sort,
   Specification,
 } from "@sincpro/criteria/criteria/grammar";
-import { GROUP_COUNT, InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import {
+  GROUP_COUNT,
+  InvalidCriteria,
+  readFieldPath,
+} from "@sincpro/criteria/criteria/grammar";
 import { readMeasure } from "@sincpro/criteria/criteria/measure";
 import { merge as mergeCriterias } from "@sincpro/criteria/criteria/merge";
 import { parseOrder } from "@sincpro/criteria/criteria/order";
@@ -226,11 +231,12 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    * then `.groupBy({field: "registered_at", grain: "month"})` are two levels, and the engine
    * answers one statement per level.
    *
-   * A level is a field, or a field with the grain a date is cut to — without a grain,
-   * grouping by a date gives one bucket per row.
+   * A level is a field, a path of to-one relations (`customer.country`), or a field with the
+   * grain a date is cut to — without a grain, grouping by a date gives one bucket per row.
    *
    * @example
    * .groupBy("encoding", { field: "registered_at", grain: "month" })
+   * .groupBy("customer.country")
    */
   groupBy(...levels: WrittenLevel<T>[]): CriteriaBuilder<T, Totals> {
     const written = levels.map((level) => readLevel<T>(level));
@@ -444,16 +450,26 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
  * "encoding"
  * ["registered_at", "month"]
  */
-export type WrittenLevel<T = AnyRecord> = Fields<T> | readonly [Fields<T>, Grain] | Level<T>;
+export type WrittenLevel<T = AnyRecord> =
+  GroupField<T> | readonly [GroupField<T>, Grain] | Level<T>;
 
-/** A written level as the `{field, grain}` that travels. */
+/** A `[field, grain]` pair, as opposed to the level object — `Array.isArray` does not narrow it. */
+function isPair<T>(
+  written: Exclude<WrittenLevel<T>, string>,
+): written is readonly [GroupField<T>, Grain] {
+  return Array.isArray(written);
+}
+
+/** A written level as the `{field, grain}` that travels. An empty step in the field is refused. */
 export function readLevel<T = AnyRecord>(written: WrittenLevel<T>): Level<T> {
-  if (typeof written === "string") return { field: written };
-  if (Array.isArray(written)) {
-    const [field, grain] = written as readonly [Fields<T>, Grain];
-    return { field, grain };
-  }
-  return written as Level<T>;
+  const level: Level<T> =
+    typeof written === "string"
+      ? { field: written }
+      : isPair(written)
+        ? { field: written[0], grain: written[1] }
+        : written;
+  readFieldPath(level.field);
+  return level;
 }
 
 /** Sorts written as lines, as objects or as lists of them, read into the one shape. */

@@ -1,6 +1,7 @@
 import { conditionsOf, isAll } from "@sincpro/criteria/criteria/expression";
 import type { AnyRecord, Expression, Grain, Level } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import { onClock } from "@sincpro/criteria/engine/grain";
 import { readInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta } from "@sincpro/criteria/meta/meta";
 
@@ -48,6 +49,19 @@ function boundsOf(
     }
   }
   return low !== undefined && high !== undefined ? [low, high] : undefined;
+}
+
+/**
+ * The bounds as the clock the groups are cut on reads them. A date is the same day everywhere,
+ * so only a date-time moves. UTC, and no zone, leave the instants as they are.
+ */
+function walked(
+  span: [Date, Date] | undefined,
+  field: FieldMeta,
+  zone: string | undefined,
+): [Date, Date] | undefined {
+  if (span === undefined || field.type !== "datetime") return span;
+  return [onClock(span[0], zone), onClock(span[1], zone)];
 }
 
 function startOf(at: Date, grain: Grain): Date {
@@ -129,16 +143,17 @@ function labelOf(start: Date, grain: Grain): string {
  * axisValues({ field: "at", part: "month", fill: true }, atMeta, undefined); // 1 … 12
  */
 export function axisValues<T = AnyRecord>(
-  level: Level<T>,
+  level: Pick<Level<T>, "field" | "part" | "grain" | "fill">,
   field: FieldMeta,
   where: Expression<T> | undefined,
+  zone?: string,
 ): unknown[] {
   if (level.part != null) {
     const known = PART_RANGES[level.part];
     if (known !== undefined) {
       return Array.from({ length: known[1] - known[0] + 1 }, (_, index) => known[0] + index);
     }
-    const span = boundsOf(where as Expression | undefined, level.field);
+    const span = walked(boundsOf(where as Expression | undefined, level.field), field, zone);
     if (span === undefined) {
       throw new InvalidCriteria(
         `'${level.field}' filled by year needs the filter to bound it at both ends`,
@@ -152,7 +167,7 @@ export function axisValues<T = AnyRecord>(
   }
 
   if (level.grain != null) {
-    const span = boundsOf(where as Expression | undefined, level.field);
+    const span = walked(boundsOf(where as Expression | undefined, level.field), field, zone);
     if (span === undefined) {
       throw new InvalidCriteria(
         `'${level.field}' filled by ${level.grain} needs the filter to bound it at both ends: ` +

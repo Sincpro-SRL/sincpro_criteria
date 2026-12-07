@@ -1,0 +1,104 @@
+import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+
+/**
+ * A moment as a wall clock shows it, with no zone left on it.
+ *
+ * One reading of a timezone, shared by a grain (`cutTo`) and by a dynamic value (`today`),
+ * so the two cannot disagree about which day an instant falls on.
+ */
+export interface Wall {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+  ms: number;
+}
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+/** Whether `zone` reads every instant as UTC does. No zone is UTC: the cut nothing asked to move. */
+export function isUtcZone(zone: string | undefined): boolean {
+  return zone === undefined || zone === "UTC" || zone === "Etc/UTC";
+}
+
+function formatterFor(timeZone: string): Intl.DateTimeFormat {
+  let found = formatters.get(timeZone);
+  if (found === undefined) {
+    try {
+      found = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        second: "numeric",
+      });
+    } catch {
+      throw new InvalidCriteria(`'${timeZone}' is not a timezone name`);
+    }
+    formatters.set(timeZone, found);
+  }
+  return found;
+}
+
+/** What the wall clock of a timezone shows at an instant. UTC is the instant's own fields. */
+export function wallOf(at: Date, timeZone: string): Wall {
+  if (timeZone === "UTC") {
+    return {
+      year: at.getUTCFullYear(),
+      month: at.getUTCMonth() + 1,
+      day: at.getUTCDate(),
+      hour: at.getUTCHours(),
+      minute: at.getUTCMinutes(),
+      second: at.getUTCSeconds(),
+      ms: at.getUTCMilliseconds(),
+    };
+  }
+  const read: Record<string, number> = {};
+  for (const part of formatterFor(timeZone).formatToParts(at)) {
+    if (part.type !== "literal") read[part.type] = Number(part.value);
+  }
+  // Some engines name midnight hour 24. It is hour 0 of the day they already stepped to.
+  const hour = read.hour === 24 ? 0 : read.hour;
+  return {
+    year: read.year as number,
+    month: read.month as number,
+    day: read.day as number,
+    hour: hour as number,
+    minute: read.minute as number,
+    second: read.second as number,
+    ms: at.getUTCMilliseconds(),
+  };
+}
+
+/** The UTC milliseconds of a wall clock read as if it were UTC — the guess an offset corrects. */
+export function asUtcMs(wall: Wall): number {
+  return Date.UTC(
+    wall.year,
+    wall.month - 1,
+    wall.day,
+    wall.hour,
+    wall.minute,
+    wall.second,
+    wall.ms,
+  );
+}
+
+/**
+ * The instant a wall clock shows in a timezone.
+ *
+ * The offset is asked twice, because the first answer is the offset at the guess and the guess
+ * may sit on the other side of a clock change from the instant it names.
+ */
+export function instantOf(wall: Wall, timeZone: string): Date {
+  const guess = asUtcMs(wall);
+  if (isUtcZone(timeZone)) return new Date(guess);
+  const offsetAt = (ms: number): number => asUtcMs(wallOf(new Date(ms), timeZone)) - ms;
+  const first = guess - offsetAt(guess);
+  const second = guess - offsetAt(first);
+  return new Date(second);
+}

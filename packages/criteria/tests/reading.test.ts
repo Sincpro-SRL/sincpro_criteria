@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import type { Criteria, Page, Source } from "@sincpro/criteria";
 import {
+  Buckets,
   criteria,
   fromRows,
   groupsFrom,
@@ -445,5 +446,56 @@ describe("a page of groups, walked as a screen walks it", () => {
 
     const untold = { ...wire, groups_count: undefined };
     assert.equal(groupsFrom<Dataset>(untold, datasetMeta).groupsCount, null);
+  });
+
+  it("keeps a group's name, and opens a path with the criteria it came with", () => {
+    const page = groupsFrom<Dataset>(
+      {
+        cursor: null,
+        count: null,
+        model_version: "v1",
+        dropped: [],
+        groups: [
+          {
+            field: "customer",
+            value: "c1",
+            display: "Acme",
+            count: 2,
+            criteria: {},
+            ids: [],
+            cursor: null,
+          },
+          {
+            field: "customer",
+            value: "c2",
+            display: null,
+            count: 1,
+            criteria: {},
+            ids: [],
+            cursor: null,
+          },
+        ],
+      },
+      datasetMeta,
+    );
+    assert.equal(page.rows[0]!.display, "Acme");
+    assert.equal(page.rows[1]!.display, null);
+
+    const empty = {
+      selection: {
+        negate: {
+          through: "customer",
+          selection: { field: "country", operator: "is null" as const, value: false },
+        },
+      },
+    };
+    const opened = new Buckets(fromRows<Dataset>([], datasetMeta)).open({
+      field: "customer.country",
+      value: null,
+      display: null,
+      count: 3,
+      criteria: empty,
+    });
+    assert.deepEqual(opened.criteria, empty);
   });
 });

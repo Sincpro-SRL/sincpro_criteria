@@ -2,11 +2,18 @@ import type {
   AnyRecord,
   Criteria,
   Expression,
+  Fields,
   Grouping,
   Level,
+  Measure,
   Value,
 } from "@sincpro/criteria/criteria/grammar";
-import { GROUP_COUNT, InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import {
+  GROUP_COUNT,
+  InvalidCriteria,
+  ProgrammingError,
+  readFieldPath,
+} from "@sincpro/criteria/criteria/grammar";
 import { merge, pageAsked } from "@sincpro/criteria/criteria/merge";
 import { axisValues } from "@sincpro/criteria/engine/axes";
 import { compareValues, missing } from "@sincpro/criteria/engine/compare";
@@ -16,7 +23,9 @@ import type { Range } from "@sincpro/criteria/engine/grain";
 import { cutTo, partOf, rangeOf } from "@sincpro/criteria/engine/grain";
 import { emptyMeasure, measured } from "@sincpro/criteria/engine/measure";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
-import type { Meta } from "@sincpro/criteria/meta/meta";
+import { isCalendarDate } from "@sincpro/criteria/engine/temporal";
+import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
+import { isRelational } from "@sincpro/criteria/meta/meta";
 import type { Bucket } from "@sincpro/criteria/page/page";
 
 /**
@@ -63,6 +72,107 @@ function refuseWhatCannotBeAnswered<T>(criteria: Criteria<T>, grouping: Grouping
       );
     }
   }
+}
+
+/**
+ * A path, or a field that points at another record, is not grouped here.
+ *
+ * Memory holds the rows it was given and nothing they point at. Guessing the join would answer
+ * a number the database would not. The database adapter is what follows the path.
+ */
+function refuseRelations<T>(grouping: Grouping<T>, meta: Meta): void {
+  for (const level of grouping.group_by ?? []) {
+    readFieldPath(level.field);
+    const described = meta.fields[level.field];
+    const relation =
+      level.field.includes(".") ||
+      described?.kind === "relation" ||
+      (described !== undefined && isRelational(described));
+    if (!relation) continue;
+    throw new ProgrammingError(
+      `a memory repository cannot group by '${level.field}' across a relation; a ` +
+        "path to another record is answered by the database adapter",
+    );
+  }
+}
+
+/**
+ * What a memory store refuses before it folds, naming the field.
+ *
+ * Called on the criteria as it was asked, before `validate` drops a to-many level: dropping it
+ * would answer a different grouping instead of saying the name the caller wrote.
+ */
+export function refuseAsMemory<T>(grouping: Grouping<T> | undefined, meta: Meta): void {
+  if (grouping === undefined) return;
+  refuseRelations(grouping, meta);
+  refuseMeasures(grouping, meta);
+}
+
+/**
+ * A fold the field's type does not take, refused when the definition says what it folds.
+ *
+ * A `Money` publishes no aggregates: summing it would add bolivianos to dollars. A field the
+ * definition does not have is refused too. A field that publishes no `aggregates` list is not
+ * checked — the server did not say.
+ */
+function refuseMeasures<T>(grouping: Grouping<T>, meta: Meta): void {
+  for (const measure of Object.values(grouping.measures ?? {}) as Measure<T>[]) {
+    const described = meta.fields[measure.field];
+    if (described === undefined) {
+      throw new InvalidCriteria(`'${measure.field}': no such field to fold`);
+    }
+    const taken = described.aggregates;
+    if (taken === undefined || taken.includes(measure.function)) continue;
+    throw new InvalidCriteria(
+      `'${measure.function}' does not fold '${measure.field}': its type folds ${
+        taken.join(", ") || "nothing"
+      }`,
+    );
+  }
+}
+
+/**
+ * The zone a value is cut on. A calendar date, and a field the model calls a date, stay on
+ * their own day. A date-time moves onto `zone`.
+ */
+function zoneFor(
+  type: string | undefined,
+  raw: unknown,
+  zone: string | undefined,
+): string | undefined {
+  if (type === "date" || (type !== "datetime" && isCalendarDate(raw))) return undefined;
+  return zone;
+}
+
+/** The day bounds of a date field: the UTC range of the calendar day, without its time. */
+function daysOf(range: Range | undefined): Range | undefined {
+  if (range === undefined) return undefined;
+  return { from: range.from.slice(0, 10), to: range.to.slice(0, 10) };
+}
+
+/**
+ * The group a row falls in, and the range that opens it.
+ *
+ * A date-time with no value is the empty group (`null`), never a crash and never a bucket
+ * named `"None"`. A date field's range is two days; a date-time's is two instants on `zone`.
+ */
+function placed(
+  raw: unknown,
+  level: Pick<Level, "part" | "grain">,
+  described: FieldMeta | undefined,
+  zone: string | undefined,
+): { value: unknown; range: Range | undefined } {
+  const type = described?.type;
+  const clock = zoneFor(type, raw, zone);
+  if (level.part != null) return { value: partOf(raw, level.part, clock), range: undefined };
+  if (level.grain == null) return { value: raw, range: undefined };
+  if (missing(raw)) return { value: null, range: undefined };
+  const range = rangeOf(raw, level.grain, clock);
+  return {
+    value: cutTo(raw, level.grain, clock),
+    range:
+      type === "date" || (type !== "datetime" && isCalendarDate(raw)) ? daysOf(range) : range,
+  };
 }
 
 /** Bucket values as text, with the empty ones last. */
@@ -124,35 +234,29 @@ function folded<T>(
   criteria: Criteria<T>,
   level: Level<T>,
   meta: Meta,
+  zone: string | undefined,
 ): Folded<T>[] {
+  const described = meta.fields[level.field];
   const held = new Map<string, { value: unknown; range: Range | undefined; rows: T[] }>();
   for (const row of rows) {
     const raw = (row as AnyRecord)[level.field];
-    const value = level.part
-      ? partOf(raw, level.part)
-      : level.grain
-        ? cutTo(raw, level.grain)
-        : raw;
+    const { value, range } = placed(raw, level, described, zone);
     const key = keyOf(value);
     const group = held.get(key);
     if (group === undefined) {
       // The range is read off the RAW value, while it is still an instant. The label the
       // bucket carries — "2026-01" — is not one, so a range read back from it would be
       // nothing at all, and the bucket would open on an equality that matches no row.
-      held.set(key, {
-        value,
-        range: level.grain ? rangeOf(raw, level.grain) : undefined,
-        rows: [row],
-      });
+      held.set(key, { value, range, rows: [row] });
     } else {
       group.rows.push(row);
     }
   }
 
   if (level.fill) {
-    const field = meta.fields[level.field];
+    const field = described;
     if (field === undefined) throw new InvalidCriteria(`'${level.field}': no such field`);
-    for (const value of axisValues(level, field, criteria.selection)) {
+    for (const value of axisValues(level, field, criteria.selection, zone)) {
       const key = keyOf(value);
       if (!held.has(key)) held.set(key, { value, range: undefined, rows: [] });
     }
@@ -191,7 +295,11 @@ function conditionFor<T>(
   value: unknown,
   range: Range | undefined,
 ): Expression<T> {
-  const field = level.field;
+  // A path is refused before a condition is built. What remains names a field of the record.
+  const field = level.field as Fields<T>;
+  // `=` does not match a null, as SQL's `=` does not. The empty group is the rows with no
+  // value, which is `is null`.
+  if (missing(value)) return { field, operator: "is null", value: true };
   if (range === undefined) return { field, operator: "=", value: value as Value };
   return {
     all: [
@@ -237,6 +345,7 @@ function opened<T>(
   level: Level<T>,
   rest: readonly Level<T>[],
   meta: Meta,
+  zone: string | undefined,
 ): Bucket<T> {
   // The reading that opens this bucket. The grouping is cleared: opening a bucket lists its
   // rows, and a criteria that still asked to group would count them again instead.
@@ -259,7 +368,7 @@ function opened<T>(
     criteria: opens,
     ids,
     cursor,
-    groups: tree(group.rows, grouping, opens, rest, meta),
+    groups: tree(group.rows, grouping, opens, rest, meta, zone),
     ...(level.part ? { openable: false } : {}),
   };
 }
@@ -271,11 +380,12 @@ function tree<T>(
   criteria: Criteria<T>,
   levels: readonly Level<T>[],
   meta: Meta,
+  zone: string | undefined,
 ): Bucket<T>[] {
   const [level, ...rest] = levels;
   if (level === undefined) return [];
-  return folded(rows, grouping, criteria, level, meta).map((group) =>
-    opened(group, grouping, criteria, level, rest, meta),
+  return folded(rows, grouping, criteria, level, meta, zone).map((group) =>
+    opened(group, grouping, criteria, level, rest, meta, zone),
   );
 }
 
@@ -308,8 +418,9 @@ export interface Grouped<T = AnyRecord> {
  * Context: the page cuts the FIRST level only; the levels below come whole for the groups on
  * the page, and only the deepest level carries the ids and cursor of its rows.
  *
- * 1. Refuse what the levels cannot answer (a part with a page of rows, a fill with a filter
- *    or a page over the groups).
+ * 1. Refuse what the levels cannot answer: a part with a page of rows, a fill with a filter
+ *    or a page over the groups, a path or a relation (memory holds no other record), and a
+ *    fold the field's type does not take.
  * 2. Fold, filter and order every group of the first level, and count them.
  * 3. Final: cut the page and open each group on it, level by level.
  *
@@ -324,21 +435,27 @@ export interface Grouped<T = AnyRecord> {
  * @example
  * // complex: two levels and a page of rows — ids only on the producers, the deepest level
  * groupsOf(rows, criteria().groupBy("encoding", "producer_id").limitGroups(5).limit(20).value, meta);
+ *
+ * @example
+ * // a date-time cut on the caller's clock; UTC when no zone is passed
+ * groupsOf(rows, criteria().groupBy(["placed_at", "month"]).value, meta, "America/La_Paz");
  */
 export function groupsOf<T = AnyRecord>(
   rows: readonly T[],
   criteria: Criteria<T>,
   meta: Meta,
+  zone?: string,
 ): Grouped<T> {
   const grouping = criteria.grouping;
   const [level, ...rest] = grouping?.group_by ?? [];
   if (grouping === undefined || level === undefined) return { buckets: [], groupsCount: 0 };
   refuseWhatCannotBeAnswered(criteria, grouping);
+  refuseAsMemory(grouping, meta);
 
-  const first = folded(rows, grouping, criteria, level, meta);
+  const first = folded(rows, grouping, criteria, level, meta, zone);
   return {
     buckets: paged(first, grouping as Grouping).map((group) =>
-      opened(group, grouping, criteria, level, rest, meta),
+      opened(group, grouping, criteria, level, rest, meta, zone),
     ),
     groupsCount: first.length,
   };
@@ -355,6 +472,7 @@ export function bucketsOf<T = AnyRecord>(
   rows: readonly T[],
   criteria: Criteria<T>,
   meta: Meta,
+  zone?: string,
 ): Bucket<T>[] {
-  return groupsOf(rows, criteria, meta).buckets;
+  return groupsOf(rows, criteria, meta, zone).buckets;
 }

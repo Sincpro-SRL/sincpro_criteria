@@ -134,6 +134,12 @@ export function compareValues(mine: unknown, theirs: unknown, exact = false): nu
     const side = compareDecimals(mine, theirs);
     if (side !== undefined) return side;
   }
+  // Two writings of one instant (`…Z` and `…+00:00`) are the same moment. A group's range is
+  // opened by comparing them, and the text of the two forms does not sort as time does.
+  const mineAt = readInstant(mine);
+  const theirsAt = readInstant(theirs);
+  if (mineAt !== undefined && theirsAt !== undefined)
+    return mineAt.getTime() - theirsAt.getTime();
   const left = ordered(mine, theirs);
   const right = ordered(theirs, mine);
   if (left < right) return -1;

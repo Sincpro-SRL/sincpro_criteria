@@ -16,7 +16,7 @@ import type {
   Operator,
   Value,
 } from "@sincpro/criteria/criteria/grammar";
-import { GROUP_COUNT, MULTI_VALUED } from "@sincpro/criteria/criteria/grammar";
+import { GROUP_COUNT, MULTI_VALUED, readFieldPath } from "@sincpro/criteria/criteria/grammar";
 import { isInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
 import { isFilterable, isRelational } from "@sincpro/criteria/meta/meta";
@@ -187,12 +187,23 @@ export function validate<T = AnyRecord>(written: CriteriaLike<T>, meta: Meta): V
     // A level that is dropped has to leave the criteria too, or `criteria` would not be what
     // its own name promises: the reading the engine is going to answer.
     const kept = levels.filter((level) => {
+      // An empty step is not a field the server dropped; it is a path written wrong.
+      readFieldPath(level.field);
+      // A path is answered by the database. Dropping it here would hide a grouping the
+      // server accepts, and a memory store refuses it by name once it is asked.
+      if (level.field.includes(".")) return true;
       const field = meta.fields[level.field];
       if (field === undefined) {
         dropped.push({ field: level.field, reason: "unknown_field" });
         return false;
       }
-      if (!isFilterable(field) || isRelational(field)) {
+      // A to-many is never a level. A to-one is: the group's value is the other record's key.
+      if (field.many === true || field.type === "one2many" || field.type === "many2many") {
+        dropped.push({ field: level.field, reason: "unsupported_operator" });
+        return false;
+      }
+      if (isRelational(field)) return true;
+      if (!isFilterable(field)) {
         dropped.push({ field: level.field, reason: "unsupported_operator" });
         return false;
       }

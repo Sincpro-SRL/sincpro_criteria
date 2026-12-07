@@ -8,14 +8,17 @@ import {
   matching,
   measure,
   type Meta,
+  ProgrammingError,
 } from "@sincpro/criteria";
 import {
   answer,
   answerGroups,
   cellOf,
   cutTo,
+  groupsOf,
   mintCursor,
   orderingFor,
+  partOf,
   pivotOf,
   rangeOf,
   readCursor,
@@ -562,6 +565,28 @@ describe("the grain", () => {
     assert.equal(cutTo("utf-8", "month"), "utf-8");
     assert.equal(cutTo(null, "month"), null);
   });
+
+  it("cuts a date-time on the caller's clock, and never moves a calendar date", () => {
+    const zone = "America/La_Paz";
+    assert.equal(cutTo("2026-12-01T02:00:00Z", "month", zone), "2026-11");
+    assert.equal(partOf("2026-12-01T02:00:00Z", "hour", zone), 22);
+    assert.deepEqual(rangeOf("2026-12-15T12:00:00Z", "month", zone), {
+      from: "2026-12-01T04:00:00+00:00",
+      to: "2027-01-01T04:00:00+00:00",
+    });
+    assert.deepEqual(rangeOf("2026-12-01T02:00:00Z", "month", zone), {
+      from: "2026-11-01T04:00:00+00:00",
+      to: "2026-12-01T04:00:00+00:00",
+    });
+    assert.equal(cutTo("2026-12-01", "month", zone), "2026-12");
+    assert.equal(partOf("2026-12-01", "day_of_month", zone), 1);
+    assert.throws(
+      () => cutTo("2026-12-01T02:00:00Z", "month", "La Paz"),
+      (error: unknown) =>
+        error instanceof InvalidCriteria &&
+        error.message === "'La Paz' is not a timezone name",
+    );
+  });
 });
 
 describe("a pivot", () => {
@@ -594,6 +619,227 @@ describe("a pivot", () => {
       pivot.total?.measures?.average,
       2250,
       "an average of averages is not an average",
+    );
+  });
+
+  it("cuts a column on the caller's clock", () => {
+    const pivot = pivotOf(
+      [{ encoding: "utf-8", registered_at: "2026-12-01T02:00:00.000Z" }],
+      { rows: ["encoding"], columns: [["registered_at", "month"]] },
+      "America/La_Paz",
+    );
+    assert.deepEqual(pivot.columns, [["2026-11"]]);
+  });
+});
+
+describe("grouping a path, a fold, and a date on the caller's clock", () => {
+  const relation =
+    "a memory repository cannot group by 'customer.country' across a relation; " +
+    "a path to another record is answered by the database adapter";
+
+  it("refuses a path and a relation, and a to-many when it is asked directly", () => {
+    assert.throws(
+      () => answerGroups(rows, criteria().groupBy("customer.country"), datasetMeta),
+      (error: unknown) => error instanceof ProgrammingError && error.message === relation,
+    );
+
+    const withCustomer: Meta = {
+      ...datasetMeta,
+      fields: {
+        ...datasetMeta.fields,
+        customer: {
+          type: "many2one",
+          nullable: true,
+          sortable: false,
+          ops: [],
+          kind: "relation",
+        },
+      },
+    };
+    assert.throws(
+      () => answerGroups(rows, criteria().groupBy("customer"), withCustomer),
+      (error: unknown) =>
+        error instanceof ProgrammingError &&
+        error.message === relation.replace("customer.country", "customer"),
+    );
+
+    assert.throws(
+      () => groupsOf(rows, criteria<Dataset>().groupBy("runs" as never).value, datasetMeta),
+      ProgrammingError,
+    );
+    // `validate` would drop a to-many and answer the rest. A memory store refuses the name.
+    assert.throws(
+      () => answerGroups(rows, criteria<Dataset>().groupBy("runs" as never), datasetMeta),
+      (error: unknown) =>
+        error instanceof ProgrammingError && error.message.includes("'runs'"),
+    );
+  });
+
+  it("refuses a fold the field does not take, and a field that is not there", () => {
+    const withPrice: Meta = {
+      ...datasetMeta,
+      fields: {
+        ...datasetMeta.fields,
+        price: {
+          type: "number",
+          nullable: true,
+          sortable: false,
+          ops: ["="],
+          kind: "scalar",
+          aggregates: [],
+        },
+      },
+    };
+    assert.throws(
+      () =>
+        answerGroups(
+          rows,
+          criteria()
+            .groupBy("encoding")
+            .measures({ total: measure.sum("price") }),
+          withPrice,
+        ),
+      (error: unknown) =>
+        error instanceof InvalidCriteria &&
+        error.message === "'sum' does not fold 'price': its type folds nothing",
+    );
+    assert.throws(
+      () =>
+        answerGroups(
+          rows,
+          criteria()
+            .groupBy("encoding")
+            .measures({ total: measure.sum("x") }),
+          datasetMeta,
+        ),
+      (error: unknown) =>
+        error instanceof InvalidCriteria && error.message === "'x': no such field to fold",
+    );
+  });
+
+  it("puts a date-time with no value in the empty group, and opens that group", () => {
+    const dated: Dataset[] = [
+      { ...rows[0]!, dataset_id: "late", registered_at: "2026-12-15T12:00:00.000Z" },
+      { ...rows[0]!, dataset_id: "empty", registered_at: null as unknown as string },
+    ];
+    const meta: Meta = {
+      ...datasetMeta,
+      fields: {
+        ...datasetMeta.fields,
+        registered_at: {
+          ...datasetMeta.fields.registered_at!,
+          nullable: true,
+          ops: [...datasetMeta.fields.registered_at!.ops, "is null"],
+        },
+      },
+    };
+    const asc = answerGroups(
+      dated,
+      criteria<Dataset>().groupBy(["registered_at", "month"]),
+      meta,
+    );
+    assert.deepEqual(
+      asc.rows.map((one) => one.value),
+      ["2026-12", null],
+    );
+    const desc = answerGroups(
+      dated,
+      criteria<Dataset>().groupBy(["registered_at", "month"]).orderGroups("-registered_at"),
+      meta,
+    );
+    assert.equal(desc.rows[0]!.value, null);
+    const empty = asc.rows.find((one) => one.value === null)!;
+    assert.deepEqual(empty.criteria.selection, {
+      field: "registered_at",
+      operator: "is null",
+      value: true,
+    });
+    assert.deepEqual(
+      answer(dated, empty.criteria, meta).rows.map((one) => one.dataset_id),
+      ["empty"],
+    );
+  });
+
+  it("opens a month in La Paz on that zone's midnights, and a date on its own days", () => {
+    const zone = "America/La_Paz";
+    const orders = [
+      { ...rows[0]!, dataset_id: "night", registered_at: "2026-12-01T02:00:00.000Z" },
+      { ...rows[0]!, dataset_id: "day", registered_at: "2026-12-15T12:00:00.000Z" },
+    ];
+    const page = answerGroups(
+      orders,
+      criteria<Dataset>().groupBy(["registered_at", "month"]),
+      datasetMeta,
+      zone,
+    );
+    assert.deepEqual(
+      page.rows.map((one) => one.value),
+      ["2026-11", "2026-12"],
+    );
+    const december = page.rows[1]!;
+    assert.deepEqual(december.criteria.selection, {
+      all: [
+        { field: "registered_at", operator: ">=", value: "2026-12-01T04:00:00+00:00" },
+        { field: "registered_at", operator: "<", value: "2027-01-01T04:00:00+00:00" },
+      ],
+    });
+    assert.deepEqual(
+      answer(orders, december.criteria, datasetMeta).rows.map((one) => one.dataset_id),
+      ["day"],
+    );
+
+    const dateMeta: Meta = {
+      aggregate: "Dated",
+      identity: "id",
+      default_order: "id",
+      fields: {
+        id: { type: "text", nullable: false, sortable: true, ops: ["="], kind: "scalar" },
+        on: {
+          type: "date",
+          nullable: false,
+          sortable: true,
+          ops: ["=", ">=", "<"],
+          kind: "scalar",
+        },
+      },
+    };
+    const days = answerGroups(
+      [
+        { id: "a", on: "2026-12-01" },
+        { id: "b", on: "2026-11-30" },
+      ],
+      criteria<{ id: string; on: string }>().groupBy(["on", "month"]),
+      dateMeta,
+      zone,
+    );
+    assert.deepEqual(
+      days.rows.map((one) => one.value),
+      ["2026-11", "2026-12"],
+    );
+    assert.deepEqual(days.rows[1]!.criteria.selection, {
+      all: [
+        { field: "on", operator: ">=", value: "2026-12-01" },
+        { field: "on", operator: "<", value: "2027-01-01" },
+      ],
+    });
+
+    const hours = answerGroups(
+      orders,
+      criteria<Dataset>().groupBy({ field: "registered_at", part: "hour" }),
+      datasetMeta,
+      zone,
+    );
+    assert.equal(hours.rows.find((one) => one.value === 22)?.count, 1);
+
+    assert.throws(
+      () =>
+        answerGroups(
+          orders,
+          criteria<Dataset>().groupBy(["registered_at", "month"]),
+          datasetMeta,
+          "Not/AZone",
+        ),
+      /'Not\/AZone' is not a timezone name/,
     );
   });
 });

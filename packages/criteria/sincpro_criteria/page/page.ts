@@ -37,12 +37,27 @@ export type DropReason =
 export interface Bucket<T = AnyRecord> {
   field: string;
   value: unknown;
+
+  /**
+   * The name of the record `value` refers to, when the level splits by another record
+   * (`customer`, `customer.country`): that record's `Meta.display`, in the call's language.
+   *
+   * Present only then. `null` with a non-null `value` means the caller may not read that
+   * record (a data filter) or its display field: the group is real, counted and openable,
+   * and it has no name to show.
+   */
+  display?: string | null;
+
   count: number;
   measures?: Record<string, unknown>;
 
   /**
    * The reading that opens this bucket, carrying the record type it is over — so opening one
    * is a read with it and the field names stay checked all the way down.
+   *
+   * A group of a path crosses the relations with `through`. The empty one — the rows the path
+   * never reaches — is `not(through(customer, country is not null))`, not `country = null`.
+   * Send this as it is. Rebuilding `{field, value}` selects rows that are not the group's.
    */
   criteria: Criteria<T>;
 

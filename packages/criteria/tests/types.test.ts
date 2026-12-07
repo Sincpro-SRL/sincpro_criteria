@@ -6,7 +6,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { criteria, dynamic, measure, merge, readFilter, selection } from "@sincpro/criteria";
+import {
+  criteria,
+  dynamic,
+  InvalidCriteria,
+  measure,
+  merge,
+  readFilter,
+  selection,
+} from "@sincpro/criteria";
 
 import type { Dataset } from "./fixtures";
 
@@ -30,6 +38,22 @@ describe("typing is opt-in", () => {
       ["encodig", "=", "utf-8"],
     );
     assert.ok(q.value.selection);
+  });
+
+  it("admits a path through a field the record has, and any path when it has no type", () => {
+    const named = criteria<Dataset>().groupBy("producer_id.country");
+    assert.equal(named.value.grouping?.group_by?.[0]?.field, "producer_id.country");
+    const open = criteria().groupBy("customer.country");
+    assert.equal(open.value.grouping?.group_by?.[0]?.field, "customer.country");
+    // @ts-expect-error 'customer' is not a field of Dataset, so neither is a path from it
+    criteria<Dataset>().groupBy("customer.country");
+    assert.throws(
+      () => criteria().groupBy("customer."),
+      (error: unknown) =>
+        error instanceof InvalidCriteria &&
+        error.message ===
+          "'customer.' is not a path of fields; write it as `customer.country`",
+    );
   });
 
   it("refuses an ordering, a level and a mask over fields the record does not have", () => {
