@@ -75,6 +75,7 @@ export function narrowedBy<T = AnyRecord>(
  * | `pagination`    | the more specific replaces   | "twenty per page" and "fifty per page" have none either |
  * | `grouping`      | the more specific replaces   | when it asked to group at all                    |
  * | `count`, `meta` | see below                    |                                                  |
+ * | `archived`      | the one that said it first   | a relation's scope that declares it cannot be widened by a node |
  * | cursor          | never carried over           | it belongs to one ordering over one filter, and a merge that changed either pages through a set that no longer exists |
  */
 export function merge<T = AnyRecord>(
@@ -106,6 +107,11 @@ export function merge<T = AnyRecord>(
   // nothing about counting does not overrule one that did.
   const count = theirs.count ?? mine.count;
   if (count !== undefined) merged.count = count;
+
+  // A scope that names `archived` is what the relation reaches: a more specific criteria
+  // narrows it, never widens it. Unsaid on this side, the other one's stands.
+  const archived = mine.archived ?? theirs.archived;
+  if (archived !== undefined) merged.archived = archived;
 
   return merged;
 }

@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
+  ARCHIVED,
   DYNAMIC_KINDS,
   GRAINS,
   MEASURE_FUNCTIONS,
@@ -55,6 +56,11 @@ describe("the published schema", () => {
     assert.deepEqual(schema.$defs.CountMode.enum, ["none", "capped", "exact"]);
   });
 
+  it("declares the same archived options", () => {
+    assert.deepEqual(schema.$defs.Archived.enum, [...ARCHIVED]);
+    assert.equal(schema.$defs.Criteria.properties.archived.default, "excluded");
+  });
+
   it("names every part of a criteria and nothing else", () => {
     assert.equal(schema.$ref, "#/$defs/Criteria");
     assert.deepEqual(Object.keys(schema.$defs.Criteria.properties), [
@@ -64,6 +70,7 @@ describe("the published schema", () => {
       "specification",
       "grouping",
       "count",
+      "archived",
     ]);
   });
 
