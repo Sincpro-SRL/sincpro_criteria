@@ -147,6 +147,22 @@ client. `meta.resolvers` lists what the server reads, so a filter builder offers
 «This month» from what the backend says. What every value reads to is held to
 `tests/criteria-resolution.json`, written by hand in the framework, so both engines agree.
 
+### Archived records: «Active / Archived / All»
+
+A list of an archivable entity brings its live records unless it is asked otherwise; a read by
+identity finds an archived record whatever it says. One option, not conditions on a column:
+
+```ts
+criteria<Customer>(); //                       the live ones — the engine's default
+criteria<Customer>().archived("only"); //      the archived ones: a trash
+criteria<Customer>().archived("included"); //  both: «All»
+```
+
+`ARCHIVED` lists the options for a selector. Left unset, a selection that names `archived_at`
+decides — the ones archived this month — and an entity that cannot be archived ignores it. Each
+node of a `specification` carries its own, for a to-many relation's archived records. The rule
+lives in the framework: `docs/persistence/archiving.md` in sincpro_framework.
+
 ### The law for merging two of them
 
 A saved reading, what the user typed and what a permission imposes are three criteria over the
@@ -158,6 +174,7 @@ same rows. `merge` is total, so they never disagree quietly:
 | `specification`                   | intersection — a mask can only take away, which is what makes it safe as a permission |
 | `order`, `pagination`, `grouping` | the more specific one replaces                                                        |
 | `count`                           | the more specific one replaces, and silence never overrules one that was asked for    |
+| `archived`                        | the side that said it holds it — a scope's `archived` is never widened                |
 | the cursor                        | **never carried over** — it belongs to one ordering over one filter                   |
 
 A permission the server hands out, and a filter the user typed, in the shape they actually

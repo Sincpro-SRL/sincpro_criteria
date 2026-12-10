@@ -4,6 +4,7 @@ import { plain } from "@sincpro/criteria/criteria/builder";
 import { readExpression } from "@sincpro/criteria/criteria/expression";
 import type {
   AnyRecord,
+  Archived,
   Criteria,
   Grouping,
   Level,
@@ -12,6 +13,7 @@ import type {
   Sort,
 } from "@sincpro/criteria/criteria/grammar";
 import {
+  ARCHIVED,
   GRAINS,
   InvalidCriteria,
   isGrain,
@@ -88,6 +90,15 @@ export function readCriteria(value: unknown): Criteria {
       );
     }
     criteria.count = count;
+  }
+  if (written.archived !== undefined) {
+    const archived = written.archived;
+    if (!(ARCHIVED as readonly unknown[]).includes(archived)) {
+      throw new InvalidCriteria(
+        `'archived' is one of ${ARCHIVED.join(", ")}; got ${String(archived)}`,
+      );
+    }
+    criteria.archived = archived as Archived;
   }
   return criteria;
 }

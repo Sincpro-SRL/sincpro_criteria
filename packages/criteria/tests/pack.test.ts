@@ -88,6 +88,12 @@ describe("reading a criteria that came from outside", () => {
     ]);
   });
 
+  it("carries the archived option through a URL, and refuses one the engine does not know", () => {
+    const trash = criteria().archived("only").value;
+    assert.deepEqual(unpack(pack(trash)), { archived: "only" });
+    assert.throws(() => readCriteria({ archived: "deleted" }), InvalidCriteria);
+  });
+
   it("refuses a page that is both a cursor and an offset", () => {
     assert.throws(() => readCriteria({ pagination: { strategy: {} } }), InvalidCriteria);
   });

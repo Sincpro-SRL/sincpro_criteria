@@ -84,6 +84,15 @@ describe("the law of merging two criteria", () => {
     assert.equal(merge({ count: "exact" }, {}).count, "exact");
     assert.equal(merge({ count: "exact" }, { count: "none" }).count, "none");
   });
+
+  it("holds the archived option of the side that said it, as a scope holds it", () => {
+    assert.equal(
+      merge({ archived: "excluded" }, { archived: "included" }).archived,
+      "excluded",
+    );
+    assert.equal(merge({}, { archived: "only" }).archived, "only");
+    assert.equal("archived" in merge({}, {}), false);
+  });
 });
 
 describe("resuming", () => {

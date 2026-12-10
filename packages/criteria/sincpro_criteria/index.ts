@@ -20,6 +20,7 @@ export { measure, readMeasure } from "@sincpro/criteria/criteria/measure";
 /* ── what a criteria is ─────────────────────────────────────────────────────────────── */
 export type {
   AnyRecord,
+  Archived,
   Condition,
   CountMode,
   Criteria,
@@ -54,6 +55,7 @@ export type {
   WindowPeriod,
 } from "@sincpro/criteria/criteria/grammar";
 export {
+  ARCHIVED,
   DYNAMIC_KINDS,
   GRAINS,
   GROUP_COUNT,

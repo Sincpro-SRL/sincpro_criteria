@@ -399,6 +399,19 @@ export type Specification<T = AnyRecord> = { [K in Fields<T>]?: Criteria };
 /** How much counting costs. `capped` stops at a ceiling and says so (`10000+`). */
 export type CountMode = "none" | "capped" | "exact";
 
+/**
+ * Which records of an archivable entity a list brings: `excluded` (the engine's default, the
+ * live ones only), `only` (the archived ones — a trash) or `included` (both). One value a screen
+ * sets for «Active / Archived / All», instead of conditions on `archived_at`.
+ *
+ * A read by identity finds an archived record whatever this says. Left unset, a selection that
+ * names `archived_at` decides instead — an explicit filter wins; set, it applies besides the
+ * selection. Nothing for an entity that cannot be archived.
+ */
+export const ARCHIVED = ["excluded", "only", "included"] as const;
+
+export type Archived = (typeof ARCHIVED)[number];
+
 /** Everything a caller is asking for: the filter, the ordering, the page and what to bring. */
 export interface Criteria<T = AnyRecord> {
   selection?: Expression<T>;
@@ -407,6 +420,7 @@ export interface Criteria<T = AnyRecord> {
   specification?: Specification<T>;
   grouping?: Grouping<T>;
   count?: CountMode;
+  archived?: Archived;
 }
 
 /**

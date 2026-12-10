@@ -2,6 +2,7 @@ import type { Filter } from "@sincpro/criteria/criteria/filter";
 import { combined } from "@sincpro/criteria/criteria/filter";
 import type {
   AnyRecord,
+  Archived,
   CountMode,
   Criteria,
   Fields,
@@ -428,6 +429,18 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
   /** How much counting costs: `none`, `capped` (stops at a ceiling and says so), `exact`. */
   counting(mode: CountMode): CriteriaBuilder<T, Totals> {
     return this.with({ count: mode });
+  }
+
+  /**
+   * Which records of an archivable entity the list brings: `excluded` (the default — the live
+   * ones), `only` (a trash) or `included` (both).
+   *
+   * @example
+   * criteria<Customer>().archived("only");       // the archived customers
+   * criteria<Customer>().archived("included");   // «All»
+   */
+  archived(mode: Archived): CriteriaBuilder<T, Totals> {
+    return this.with({ archived: mode });
   }
 
   /**
