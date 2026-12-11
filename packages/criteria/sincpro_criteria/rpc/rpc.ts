@@ -89,7 +89,7 @@ let nextId = 0;
  * import { rpcSource } from "@sincpro/criteria/rpc";
  *
  * const datasets = resource<Dataset>(
- *   rpcSource("/rpc", { read: "catalog.query.ListDatasets", group: "catalog.query.GroupDatasets" }),
+ *   rpcSource("/rpc", { read: "catalog.list_datasets", group: "catalog.group_datasets" }),
  * );
  * await datasets.page(criteria<Dataset>().selection(["encoding", "=", "utf-8"]));
  *
@@ -100,7 +100,7 @@ let nextId = 0;
  * const datasets = resource<Dataset>(
  *   rpcSource(
  *     "/rpc",
- *     { read: "catalog.query.ListDatasets", group: "catalog.query.GroupDatasets" },
+ *     { read: "catalog.list_datasets", group: "catalog.group_datasets" },
  *     { context: () => ({ tenant: currentTenant() }) },
  *   ),
  * );

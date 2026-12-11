@@ -299,7 +299,7 @@ export interface Meta {
 
   /**
    * How a typed text finds a record, as the entity declared it: a criteria as the engine writes
-   * it, whose `where` holds `dynamic.param("text")` where the text goes. `null` when the entity
+   * it, whose `selection` holds `dynamic.param("text")` where the text goes. `null` when the entity
    * searches nothing. {@link searchOver} and {@link matching} fill it, word by word.
    */
   search?: Record<string, unknown> | null;
