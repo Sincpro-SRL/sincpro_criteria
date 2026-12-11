@@ -1,9 +1,10 @@
 /**
- * The examples the README shows, compiled and run.
+ * The excerpts the README and the reference sections of `docs/` show, compiled and run.
  *
  * Documentation that is not executed rots quietly: a rename leaves the prose behind and the
  * first thing a newcomer copies is the thing that no longer works. Everything here appears in
- * the README, and `make test` and `make typecheck` both run it.
+ * the README's quick start or a page under `docs/`, and `make test` and `make typecheck` both
+ * run it. The pages' own ```ts runnable blocks run in `docs.test.ts`.
  */
 
 import assert from "node:assert/strict";

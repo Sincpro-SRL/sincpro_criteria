@@ -144,3 +144,6 @@ vite.config.ts.timestamp-*
 
 # macOS
 .DS_Store
+
+# Documentation examples, written by tests/docs.test.ts on every run
+**/tests/.examples/
