@@ -1,13 +1,11 @@
 import type { AnyRecord, Criteria } from "@sincpro/criteria/criteria/grammar";
-import { answer, answerGroups } from "@sincpro/criteria/engine/answer";
-import { filtered } from "@sincpro/criteria/engine/evaluate";
+import type { Clock } from "@sincpro/criteria/engine/answer";
+import { answer, answerGroups, answerPivot } from "@sincpro/criteria/engine/answer";
 import type { Axes } from "@sincpro/criteria/engine/pivot";
-import { pivotOf } from "@sincpro/criteria/engine/pivot";
 import { describeRows } from "@sincpro/criteria/meta/describe";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 import type { Bucket, Page, Pivot } from "@sincpro/criteria/page/page";
 import type { Source } from "@sincpro/criteria/source/source";
-import { validate } from "@sincpro/criteria/validate";
 
 /** How to read a set of rows as a source. */
 export interface FromRowsOptions {
@@ -20,6 +18,12 @@ export interface FromRowsOptions {
 
   /** Which field identifies a row, when the definition is being guessed. */
   identity?: string;
+
+  /**
+   * The clock of whoever asks: the zone a day begins on and a month is cut on, or everything a
+   * dynamic value reads (`{ timeZone, now, context }`). UTC without one.
+   */
+  clock?: Clock;
 }
 
 /**
@@ -33,17 +37,23 @@ export interface FromRowsOptions {
  * @example
  * const datasets = resource(fromRows(rows, { identity: "dataset_id" }));
  * const page = await datasets.page(criteria().selection(["encoding", "=", "utf-8"]).limit(20));
+ *
+ * @example
+ * // «today» and «this month» are the ones of La Paz
+ * const orders = resource(fromRows(rows, { clock: "America/La_Paz" }));
  */
 export function fromRows<T = AnyRecord>(
   rows: readonly T[],
   options: FromRowsOptions = {},
 ): Source<T> & { meta: Meta } {
-  const meta = options.meta ?? describeRows(rows, { identity: options.identity });
+  const { clock, identity } = options;
+  const meta = options.meta ?? describeRows(rows, { identity });
   return {
     meta,
-    read: (criteria: Criteria<T>): Page<T> => answer(rows, criteria, meta),
-    group: (criteria: Criteria<T>): Page<Bucket<T>> => answerGroups(rows, criteria, meta),
+    read: (criteria: Criteria<T>): Page<T> => answer(rows, criteria, meta, clock),
+    group: (criteria: Criteria<T>): Page<Bucket<T>> =>
+      answerGroups(rows, criteria, meta, clock),
     pivot: (criteria: Criteria<T>, axes: Axes<T>): Pivot =>
-      pivotOf(filtered(rows, validate<T>(criteria, meta).criteria.selection, meta), axes),
+      answerPivot(rows, criteria, axes, meta, clock),
   };
 }

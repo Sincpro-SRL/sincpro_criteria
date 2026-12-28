@@ -1,3 +1,4 @@
+import { keyOf } from "@sincpro/criteria/engine/compare";
 import type { Pivot, PivotCell } from "@sincpro/criteria/page/page";
 
 /** One row of the grid: its key, the cells across, and the margin that closes it. */
@@ -58,16 +59,6 @@ export function asTable(pivot: Pivot, options: TableOptions = {}): Table {
     footer: (pivot.column_margin ?? []).slice(),
     total: pivot.total,
   };
-}
-
-function keyOf(key: readonly unknown[]): string {
-  return JSON.stringify(
-    key.map((one) => {
-      if (one === null || one === undefined) return ["null"];
-      if (one instanceof Date) return ["datetime", one.toISOString()];
-      return [typeof one, String(one)];
-    }),
-  );
 }
 
 function labelOf(key: readonly unknown[], empty = "—"): string {

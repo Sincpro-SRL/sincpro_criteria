@@ -1,7 +1,7 @@
 import { conditionsOf, isAll } from "@sincpro/criteria/criteria/expression";
-import type { AnyRecord, Expression, Grain, Level } from "@sincpro/criteria/criteria/grammar";
+import type { AnyRecord, Expression, Level } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
-import { onClock } from "@sincpro/criteria/engine/grain";
+import { onClock, periodsOf } from "@sincpro/criteria/engine/grain";
 import { readInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta } from "@sincpro/criteria/meta/meta";
 
@@ -64,73 +64,6 @@ function walked(
   return [onClock(span[0], zone), onClock(span[1], zone)];
 }
 
-function startOf(at: Date, grain: Grain): Date {
-  const year = at.getUTCFullYear();
-  const month = at.getUTCMonth();
-  switch (grain) {
-    case "year":
-      return new Date(Date.UTC(year, 0, 1));
-    case "quarter":
-      return new Date(Date.UTC(year, Math.floor(month / 3) * 3, 1));
-    case "month":
-      return new Date(Date.UTC(year, month, 1));
-    case "week": {
-      const day = new Date(Date.UTC(year, month, at.getUTCDate()));
-      day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
-      return day;
-    }
-    case "day":
-      return new Date(Date.UTC(year, month, at.getUTCDate()));
-  }
-}
-
-function after(at: Date, grain: Grain): Date {
-  const next = new Date(at.getTime());
-  switch (grain) {
-    case "year":
-      next.setUTCFullYear(next.getUTCFullYear() + 1);
-      break;
-    case "quarter":
-      next.setUTCMonth(next.getUTCMonth() + 3);
-      break;
-    case "month":
-      next.setUTCMonth(next.getUTCMonth() + 1);
-      break;
-    case "week":
-      next.setUTCDate(next.getUTCDate() + 7);
-      break;
-    case "day":
-      next.setUTCDate(next.getUTCDate() + 1);
-      break;
-  }
-  return next;
-}
-
-/** The text the engine writes for the grain a date falls in. */
-function labelOf(start: Date, grain: Grain): string {
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  switch (grain) {
-    case "year":
-      return String(start.getUTCFullYear());
-    case "quarter":
-      return `${start.getUTCFullYear()}-Q${Math.floor(start.getUTCMonth() / 3) + 1}`;
-    case "month":
-      return `${start.getUTCFullYear()}-${pad(start.getUTCMonth() + 1)}`;
-    case "day":
-      return start.toISOString().slice(0, 10);
-    case "week": {
-      const thursday = new Date(start.getTime());
-      thursday.setUTCDate(thursday.getUTCDate() + 3);
-      const firstThursday = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 4));
-      firstThursday.setUTCDate(
-        firstThursday.getUTCDate() - ((firstThursday.getUTCDay() + 6) % 7) + 3,
-      );
-      const week = 1 + Math.round((thursday.getTime() - firstThursday.getTime()) / 604800000);
-      return `${thursday.getUTCFullYear()}-W${pad(week)}`;
-    }
-  }
-}
-
 /**
  * Every value a level can take, in ascending order — what `fill` lists so a group with no rows is
  * still a group.
@@ -174,16 +107,7 @@ export function axisValues<T = AnyRecord>(
           "the groups of an axis with no ends cannot be listed",
       );
     }
-    const labels: string[] = [];
-    const last = span[1].getTime() - 1;
-    for (
-      let at = startOf(span[0], level.grain);
-      at.getTime() <= last;
-      at = after(at, level.grain)
-    ) {
-      labels.push(labelOf(at, level.grain));
-    }
-    return labels;
+    return periodsOf(...span, level.grain);
   }
 
   if (field.type === "boolean") return [false, true];

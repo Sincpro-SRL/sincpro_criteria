@@ -116,7 +116,34 @@ describe("a computation written down, answered as the server answers it", () => 
   }
 
   it("answers nothing when a field it reads is empty", () => {
-    assert.equal(valueOf({ op: "*", args: [{ $: "field", name: "qty" }, 2] }, {}), null);
+    const doubled: Formula = { op: "*", args: [{ $: "field", name: "qty" }, 2] };
+    assert.equal(valueOf(doubled, { qty: null }), null);
+  });
+
+  it("answers `undefined` when the record in hand does not say, so whoever asked knows", () => {
+    const total: Formula = {
+      op: "-",
+      args: [
+        { op: "sum", of: "lines", each: { $: "field", name: "amount" }, from: "0" },
+        { $: "field", name: "discount" },
+      ],
+    };
+    const lines = [{ amount: "25.50" }];
+
+    assert.equal(valueOf(total, { discount: "2.00", lines }), "23.50");
+    assert.equal(valueOf(total, { discount: "2.00", lines: [] }), "-2.00");
+    assert.equal(valueOf(total, { discount: "2.00" }), undefined, "nobody brought the lines");
+    assert.equal(valueOf(total, { lines }), undefined, "nobody brought the discount");
+    assert.equal(
+      valueOf(total, { discount: "2.00", lines: { items: lines, cursor: null } }),
+      "23.50",
+      "a page that is the last one is every line",
+    );
+    assert.equal(
+      valueOf(total, { discount: "2.00", lines: { items: lines, cursor: "more" } }),
+      undefined,
+      "the first page of many is not a total",
+    );
   });
 });
 

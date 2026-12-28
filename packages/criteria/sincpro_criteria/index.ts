@@ -170,6 +170,7 @@ export { fromRows } from "@sincpro/criteria/source/rows";
 export type { Awaitable, LiveChannel, Source } from "@sincpro/criteria/source/source";
 
 /* ── the two the engine lends: narrowing a list already in hand ─────────────────────── */
+export type { Clock } from "@sincpro/criteria/engine/answer";
 export { filtered, matches } from "@sincpro/criteria/engine/evaluate";
 export type { Formula } from "@sincpro/criteria/engine/formula";
 export { valueOf } from "@sincpro/criteria/engine/formula";

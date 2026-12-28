@@ -50,10 +50,27 @@ describe("what the model cannot answer is dropped, never refused", () => {
     );
     assert.deepEqual(dropped, [{ field: "gone", reason: "unknown_field" }]);
   });
+});
 
-  it("drops a grouping level that points at another aggregate", () => {
-    const { dropped } = validate(criteria<Dataset>().groupBy("runs" as never), datasetMeta);
-    assert.deepEqual(dropped, [{ field: "runs", reason: "unsupported_operator" }]);
+describe("what a database refuses is said, and never dropped in silence", () => {
+  it("refuses a level that points at many records of another aggregate", () => {
+    const { dropped, refused } = validate(
+      criteria<Dataset>().groupBy("runs" as never),
+      datasetMeta,
+    );
+    assert.deepEqual(dropped, []);
+    assert.deepEqual(
+      refused.map(({ field, reason }) => ({ field, reason })),
+      [{ field: "runs", reason: "not_groupable" }],
+    );
+  });
+
+  it("refuses a level the model does not have", () => {
+    const { refused } = validate(criteria().groupBy("gone"), datasetMeta);
+    assert.deepEqual(
+      refused.map(({ field, reason }) => ({ field, reason })),
+      [{ field: "gone", reason: "no_such_field" }],
+    );
   });
 });
 
@@ -282,23 +299,18 @@ describe("a node inside an expanded relation", () => {
 });
 
 describe("the criteria that comes back is the one the engine will answer", () => {
-  it("does not keep a grouping level it just dropped", () => {
-    const { criteria: checked, dropped } = validate(
-      criteria<Dataset>().groupBy("runs" as never),
-      datasetMeta,
-    );
-    assert.deepEqual(dropped, [{ field: "runs", reason: "unsupported_operator" }]);
-    assert.deepEqual(checked.grouping?.group_by, []);
-  });
-
-  it("keeps the levels it can answer", () => {
-    const { criteria: checked } = validate(
+  it("keeps every level that was asked, for losing one would answer another question", () => {
+    const { criteria: checked, refused } = validate(
       criteria<Dataset>()
         .groupBy("encoding")
         .groupBy("runs" as never),
       datasetMeta,
     );
-    assert.deepEqual(checked.grouping?.group_by, [{ field: "encoding" }]);
+    assert.deepEqual(checked.grouping?.group_by, [{ field: "encoding" }, { field: "runs" }]);
+    assert.deepEqual(
+      refused.map((one) => one.field),
+      ["runs"],
+    );
   });
 
   it("keeps a path and a to-one, and refuses an empty step", () => {

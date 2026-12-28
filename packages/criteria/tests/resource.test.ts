@@ -5,6 +5,7 @@ import type { Criteria, Source } from "@sincpro/criteria";
 import {
   criteria,
   describeRows,
+  dynamic,
   fieldsThatSort,
   fromRows,
   measure,
@@ -103,6 +104,86 @@ describe("a source is one function", () => {
         ["utf-8", 3],
       ],
     );
+  });
+
+  it("groups every row that matches, whatever the criteria brings of each and pages", async () => {
+    const inner = fromRows<Dataset>(rows, { meta: datasetMeta });
+    const mine = resource<Dataset>(
+      { read: (written) => inner.read(written) },
+      { groupLocally: true, localPageSize: 2 },
+    );
+    const asked = criteria<Dataset>()
+      .selection(["row_count", ">", 100])
+      .specification({ name: {} })
+      .groupBy("encoding")
+      .measures({ total: measure.sum("row_count") })
+      .limit(1);
+
+    const page = await mine.groups(asked);
+    assert.deepEqual(
+      page.rows.map((one) => [one.value, one.count, one.measures?.total, one.ids]),
+      [
+        ["latin-1", 1, 700, ["d5"]],
+        ["utf-8", 3, 10500, ["d4"]],
+      ],
+      "neither the mask nor the page of the rows reaches what is folded",
+    );
+    assert.deepEqual(page.meta, datasetMeta, "the model is the source's, never a guess");
+
+    const pivot = await mine.pivot(asked, {
+      rows: ["encoding"],
+      columns: [["registered_at", "month"]],
+    });
+    assert.equal(cellOf(pivot, ["utf-8"], ["2026-01"])?.count, 2);
+    assert.equal(pivot.total?.count, 4);
+  });
+
+  it("asks the source for the rows of the reading, the archived ones when it says so", async () => {
+    const asked: Criteria<Dataset>[] = [];
+    const inner = fromRows<Dataset>(rows, { meta: datasetMeta });
+    const mine = resource<Dataset>(
+      {
+        read: (written) => {
+          asked.push(written);
+          return inner.read(written);
+        },
+      },
+      { groupLocally: true },
+    );
+    await mine.groups(
+      criteria<Dataset>()
+        .selection(["encoding", "=", "utf-8"])
+        .archived("only")
+        .order("name")
+        .specification({ name: {} })
+        .groupBy("encoding")
+        .limit(3),
+    );
+
+    assert.deepEqual(asked, [
+      {
+        selection: { field: "encoding", operator: "=", value: "utf-8" },
+        archived: "only",
+        count: "none",
+        pagination: { limit: 500 },
+      },
+    ]);
+  });
+
+  it("cuts a month on the clock it is given", async () => {
+    const night = { ...rows[0]!, registered_at: "2026-12-01T02:00:00.000Z" };
+    const inner = fromRows<Dataset>([night], { meta: datasetMeta });
+    const monthOf = async (clock?: string): Promise<unknown> => {
+      const mine = resource<Dataset>(
+        { read: (written) => inner.read(written) },
+        { groupLocally: true, ...(clock && { clock }) },
+      );
+      const page = await mine.groups(criteria<Dataset>().groupBy(["registered_at", "month"]));
+      return page.rows[0]?.value;
+    };
+
+    assert.equal(await monthOf(), "2026-12", "UTC without one");
+    assert.equal(await monthOf("America/La_Paz"), "2026-11");
   });
 
   it("refuses to gather more rows than it was allowed to", async () => {
@@ -282,7 +363,59 @@ describe("the source a caller writes", () => {
   });
 });
 
+describe("rows in hand read on a clock", () => {
+  const night = { ...rows[0]!, dataset_id: "night", registered_at: "2026-12-01T02:00:00Z" };
+  const noon = { ...rows[0]!, dataset_id: "noon", registered_at: "2026-12-01T12:00:00Z" };
+  const clock = { timeZone: "America/La_Paz", now: new Date("2026-12-01T15:00:00Z") };
+  const today = criteria<Dataset>().selection(["registered_at", ">=", dynamic.today()]);
+
+  it("reads «today» as the day of whoever asks", async () => {
+    const inUtc = fromRows<Dataset>([night, noon], {
+      meta: datasetMeta,
+      clock: { ...clock, timeZone: "UTC" },
+    });
+    const inLaPaz = fromRows<Dataset>([night, noon], { meta: datasetMeta, clock });
+
+    const ids = async (source: Source<Dataset>): Promise<string[]> =>
+      (await resource(source).page(today)).rows.map((one) => one.dataset_id).sort();
+    assert.deepEqual(await ids(inUtc), ["night", "noon"]);
+    assert.deepEqual(
+      await ids(inLaPaz),
+      ["noon"],
+      "at 02:00 UTC it was still yesterday there",
+    );
+  });
+
+  it("cuts its groups and the columns of a pivot on it", async () => {
+    const mine = resource<Dataset>(
+      fromRows([night, noon], { meta: datasetMeta, clock: "America/La_Paz" }),
+    );
+
+    const page = await mine.groups(criteria<Dataset>().groupBy(["registered_at", "month"]));
+    assert.deepEqual(
+      page.rows.map((one) => one.value),
+      ["2026-11", "2026-12"],
+    );
+    const pivot = await mine.pivot(criteria<Dataset>(), {
+      rows: ["encoding"],
+      columns: [["registered_at", "month"]],
+    });
+    assert.deepEqual(pivot.columns, [["2026-11"], ["2026-12"]]);
+  });
+});
+
 describe("a definition read off the rows", () => {
+  it("tells a day from a date-time, and widens to the date-time when both come", () => {
+    const { fields } = describeRows([
+      { id: "a", due: "2026-01-05", sent: "2026-01-05T10:00:00Z", at: "2026-01-05" },
+      { id: "b", due: null, sent: "2026-01-06T10:00:00Z", at: "2026-01-06T10:00:00Z" },
+    ]);
+
+    assert.equal(fields.due?.type, "date");
+    assert.equal(fields.sent?.type, "datetime");
+    assert.equal(fields.at?.type, "datetime");
+  });
+
   it("offers `is null` on a column some row leaves empty", () => {
     const meta = describeRows([
       { id: "a", producer: "p1" },

@@ -132,7 +132,8 @@ REST adapter is one line and a JSON-RPC one is another; `groupsFrom(answer)` rea
 answer's `groups`, by their name. `group` and `pivot` are optional: a
 source without them says so, and `resource(source, { groupLocally: true })` will read the
 matching rows and group them here instead — opt-in, because a screen that quietly downloads a
-table is worse than one that says the source cannot group.
+table is worse than one that says the source cannot group. It reads every row that matches, whole, and
+folds them by the definition the source gives; `clock` is the zone its months are cut on.
 
 `@sincpro/criteria/rest` writes that one line for the common case — `GET {baseUrl}?criteria=…`.
 `group()` reuses that same URL by default: the criteria's own `grouping` is what asks for it,
@@ -238,6 +239,9 @@ const page = await lines.page(
 
 page.rows; // the hosting line
 page.count; // { value: 1, exact: true }
+
+// «today» and «this month» are the ones of whoever asks, UTC without a clock
+fromRows(orders, { meta, clock: "America/La_Paz" });
 ```
 
 ### JSON-RPC against sincpro_framework

@@ -41,8 +41,10 @@ multiplies routes. Opening one bucket means rebuilding its filter by hand, and a
   `count`, `countDistinct`, `percentile`, `median`, `boolAnd`, `boolOr`. Anything else is refused
   before a statement exists. A `Money` field lists no aggregates: a sum would add currencies.
 - **A bucket opens itself.** `bucket.criteria` selects its rows, including a grained month (a
-  range) and a path (`through`). A group of a date **part** («every March») is not a condition on
-  the date, so it says `openable: false`.
+  range), the group with no value (`= null`) and a path (`through`). A group of a date **part**
+  («every March») is not a condition on the date, so it says `openable: false`.
+- **What cannot be split by is refused, never left out.** A list, a translation, an embedded value
+  or a month cut out of a number: a grouping that lost a level would answer another question.
 - **One statement per level**, the first level paged, the levels below whole for the groups on
   it. `fill: true` lists the values a level can take with a count of 0, so a chart has no holes.
 
@@ -249,9 +251,10 @@ criteria<Dataset>().groupBy({ field: "registered_at", part: "month" }); // 1 …
 `part` is `year`, `quarter`, `month`, `iso_week`, `day_of_week` (Monday is 1), `day_of_month` or
 `hour`. A date-time is cut on the caller's timezone when the engine is given one
 (`America/La_Paz`: an order at 02:00 UTC on 1 December is November); with none, the cut is UTC.
-A calendar date (`2026-12-01`) is the same day in every zone and is never moved. A date-time
-with no value is the empty group (`value: null`), last when the groups rise and first when they
-fall. A level takes a grain or a part, not both. **A group of a part cannot be
+A calendar date (`2026-12-01`) is the same day in every zone and is never moved, nor is a text that
+writes one: a text column is cut the same way, and its month opens on the texts that start with it.
+A date-time with no value is the empty group (`value: null`), last when the groups rise and first
+when they fall. A level takes a grain or a part, not both. **A group of a part cannot be
 opened**: «every March» is not a condition on the date, so its bucket says `openable: false` and
 carries its parent's `criteria`, and asking for a page of ids per group over one is refused.
 
@@ -284,6 +287,12 @@ Grouping, the rows' order and page decide **which rows each bucket of the deepes
 shows first** — its `ids` and its own `cursor`; a bucket above another shows the groups below
 it, not rows. The groups have no cursor on purpose: a cursor names a row, and a group is a
 number over many rows, so ordering by a measure leaves nothing to resume past.
+
+A criteria that groups may bring its records too, in the same answer: with a page asked, the first
+rows of every group of the deepest level, as many of each as `.limit(n)` says and one group after
+another. They are the rows of the groups that are answered: a page of groups or a `whereMeasures`
+leaves out the rows of the others with them. `count` is how many came, and there is no cursor, because
+each group goes on by its own.
 
 The page of groups cuts the **first level only**: the levels below come whole for the groups on
 it, and a level below is paged by opening a group — `bucket.criteria` grouped by that level,

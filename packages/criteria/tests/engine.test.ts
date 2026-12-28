@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  type Criteria,
   criteria,
   GROUP_COUNT,
   InvalidCriteria,
@@ -282,6 +283,132 @@ describe("what each record brings", () => {
       sized,
     );
     assert.deepEqual(page.rows, [{ dataset_id: "d1", size: { width: 3 } }]);
+  });
+});
+
+describe("a relation the specification names", () => {
+  const product: Meta = {
+    aggregate: "Product",
+    identity: "id",
+    default_order: "-id",
+    display: "name",
+    fields: { id: datasetMeta.fields["name"]!, name: datasetMeta.fields["name"]! },
+  };
+  const line: Meta = {
+    aggregate: "Line",
+    identity: "id",
+    default_order: "-id",
+    fields: {
+      id: datasetMeta.fields["name"]!,
+      quantity: datasetMeta.fields["row_count"]!,
+      product: { ...datasetMeta.fields["name"]!, type: "many2one", definition: product },
+    },
+  };
+  const order: Meta = {
+    aggregate: "Order",
+    identity: "id",
+    default_order: "-id",
+    fields: {
+      id: datasetMeta.fields["name"]!,
+      lines: {
+        ...datasetMeta.fields["name"]!,
+        type: "one2many",
+        many: true,
+        definition: line,
+      },
+    },
+  };
+  const lines = [
+    { id: "l1", quantity: 1, product: { id: "p1", name: "Desk", price: "50.00" } },
+    { id: "l2", quantity: 3, product: { id: "p2", name: "Lamp", price: "5.00" } },
+    { id: "l3", quantity: 2, product: null },
+  ];
+  const page = { items: lines, count: { value: 3, exact: true }, cursor: null };
+  type Held = Omit<typeof page, "cursor"> & { cursor: string | null };
+  const linesOf = (held: unknown, node: Criteria): unknown =>
+    answer([{ id: "o1", lines: held }], { specification: { lines: node } }, order).rows[0]!
+      .lines;
+
+  it("comes as the page it travels as, each record cut to what its node brings", () => {
+    assert.deepEqual(linesOf(page, { specification: { quantity: {} } }), {
+      items: [
+        { id: "l3", quantity: 2 },
+        { id: "l2", quantity: 3 },
+        { id: "l1", quantity: 1 },
+      ],
+      count: { value: 3, exact: true },
+      cursor: null,
+    });
+  });
+
+  it("is filtered, ordered and paged by its node, and says where it goes on", () => {
+    const largest: Criteria = {
+      selection: { field: "quantity", operator: ">", value: 1 },
+      order: [{ field: "quantity", descending: true }],
+      pagination: { limit: 1 },
+      specification: { quantity: {} },
+    };
+    const answered = linesOf(page, largest) as Held;
+    assert.deepEqual(answered.items, [{ id: "l2", quantity: 3 }]);
+    assert.deepEqual(answered.count, { value: 2, exact: true });
+
+    const next = {
+      ...largest,
+      pagination: { limit: 1, strategy: { token: answered.cursor } },
+    };
+    assert.deepEqual(answer(lines, next, line).rows, [{ id: "l3", quantity: 2 }]);
+  });
+
+  it("brings forty records when its node asks for no page, and tells how many there are", () => {
+    const many = Array.from({ length: 45 }, (_, at) => ({ id: `l${at}`, quantity: at }));
+    const held = { items: many, count: { value: 45, exact: true }, cursor: null };
+    const answered = linesOf(held, {}) as Held;
+    assert.equal(answered.items.length, 40);
+    assert.deepEqual(answered.count, { value: 45, exact: true });
+    assert.notEqual(answered.cursor, null);
+    assert.equal((linesOf(many, {}) as unknown[]).length, 45, "a list is whole");
+  });
+
+  it("is cut in turn: the relation of a relation, by the node inside its node", () => {
+    const named: Criteria = {
+      order: [{ field: "id" }],
+      specification: { product: { specification: {} } },
+    };
+    assert.deepEqual(linesOf(lines, named), [
+      { id: "l1", product: { id: "p1", name: "Desk" } },
+      { id: "l2", product: { id: "p2", name: "Lamp" } },
+      { id: "l3", product: null },
+    ]);
+  });
+
+  it("is nothing when it is one record and the filter of its node leaves it out", () => {
+    const lamps: Criteria = { selection: { field: "name", operator: "=", value: "Lamp" } };
+    const named = { order: [{ field: "id" }], specification: { product: lamps } };
+    const answered = linesOf(lines, named) as { product: { id: string } | null }[];
+    assert.deepEqual(
+      answered.map(({ product: held }) => held?.id ?? null),
+      [null, "p2", null],
+    );
+  });
+
+  it("keeps the count and the cursor of a page that goes on: the rest is not in hand", () => {
+    const first = {
+      items: lines.slice(0, 2),
+      count: { value: 90, exact: true },
+      cursor: "x",
+    };
+    const node: Criteria = {
+      selection: { field: "quantity", operator: ">", value: 1 },
+      specification: { quantity: {} },
+    };
+    assert.deepEqual(linesOf(first, node), {
+      items: [
+        { id: "l1", quantity: 1 },
+        { id: "l2", quantity: 3 },
+      ],
+      count: { value: 90, exact: true },
+      cursor: "x",
+    });
   });
 });
 
@@ -597,7 +724,7 @@ describe("a pivot", () => {
       measures: { total: measure.sum("row_count") },
     });
 
-    assert.deepEqual(pivot.rows, [["utf-8"], ["latin-1"]]);
+    assert.deepEqual(pivot.rows, [["latin-1"], ["utf-8"]], "in the order of their values");
     assert.deepEqual(pivot.columns, [["2026-01"], ["2026-02"], ["2026-03"]]);
     assert.equal(cellOf(pivot, ["utf-8"], ["2026-01"])?.count, 2);
     assert.equal(cellOf(pivot, ["utf-8"], ["2026-01"])?.measures?.total, 1500);
@@ -620,6 +747,54 @@ describe("a pivot", () => {
       2250,
       "an average of averages is not an average",
     );
+  });
+
+  it("puts the axes in the order of their values, the empty one last", () => {
+    const kept = [null, "b", "a", undefined].map((encoding, at) => ({ encoding, row: at }));
+    const pivot = pivotOf(kept, { rows: ["encoding"], columns: [] });
+    assert.deepEqual(
+      pivot.row_margin?.map((one) => [one.row, one.count]),
+      [
+        [["a"], 1],
+        [["b"], 1],
+        [[null], 2],
+      ],
+    );
+  });
+
+  it("crosses a part of a date, and folds a decimal digit by digit", () => {
+    const amounts: Meta = {
+      ...datasetMeta,
+      fields: {
+        id: { type: "text", nullable: false, sortable: true, ops: [], kind: "scalar" },
+        day: { type: "date", nullable: false, sortable: true, ops: [], kind: "scalar" },
+        amount: {
+          type: "number",
+          exact: true,
+          nullable: false,
+          sortable: true,
+          ops: [],
+          kind: "scalar",
+        },
+      },
+    };
+    const paid = [
+      { id: "a", day: "2025-03-01", amount: "0.10" },
+      { id: "b", day: "2026-03-31", amount: "0.20" },
+    ];
+    const pivot = pivotOf(
+      paid,
+      {
+        rows: [{ field: "day", part: "month" }],
+        columns: [["day", "year"]],
+        measures: { paid: measure.sum("amount") },
+      },
+      "America/La_Paz",
+      amounts,
+    );
+    assert.deepEqual(pivot.rows, [[3]], "a day is no instant: it stays in March");
+    assert.deepEqual(pivot.columns, [["2025"], ["2026"]]);
+    assert.equal(pivot.total?.measures?.paid, "0.30");
   });
 
   it("cuts a column on the caller's clock", () => {
@@ -667,7 +842,7 @@ describe("grouping a path, a fold, and a date on the caller's clock", () => {
       () => groupsOf(rows, criteria<Dataset>().groupBy("runs" as never).value, datasetMeta),
       ProgrammingError,
     );
-    // `validate` would drop a to-many and answer the rest. A memory store refuses the name.
+    // A database says it is a to-many; memory holds no relation at all, and says that.
     assert.throws(
       () => answerGroups(rows, criteria<Dataset>().groupBy("runs" as never), datasetMeta),
       (error: unknown) =>
@@ -751,8 +926,8 @@ describe("grouping a path, a fold, and a date on the caller's clock", () => {
     const empty = asc.rows.find((one) => one.value === null)!;
     assert.deepEqual(empty.criteria.selection, {
       field: "registered_at",
-      operator: "is null",
-      value: true,
+      operator: "=",
+      value: null,
     });
     assert.deepEqual(
       answer(dated, empty.criteria, meta).rows.map((one) => one.dataset_id),

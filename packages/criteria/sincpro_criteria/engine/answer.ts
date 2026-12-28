@@ -1,15 +1,176 @@
 import type { CriteriaFor } from "@sincpro/criteria/criteria/builder";
-import { plain } from "@sincpro/criteria/criteria/builder";
-import type { AnyRecord } from "@sincpro/criteria/criteria/grammar";
+import { plain, readLevel } from "@sincpro/criteria/criteria/builder";
+import type {
+  AnyRecord,
+  Criteria,
+  Expression,
+  Specification,
+} from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import { pageAsked } from "@sincpro/criteria/criteria/merge";
 import { filtered } from "@sincpro/criteria/engine/evaluate";
-import { groupsOf, refuseAsMemory } from "@sincpro/criteria/engine/group";
-import { masked } from "@sincpro/criteria/engine/mask";
+import { firstOfEachGroup, groupsOf, refuseAsMemory } from "@sincpro/criteria/engine/group";
+import { describeMeasures } from "@sincpro/criteria/engine/measure";
+import type { Paged } from "@sincpro/criteria/engine/paginate";
 import { paginate } from "@sincpro/criteria/engine/paginate";
+import type { Axes } from "@sincpro/criteria/engine/pivot";
+import { pivotOf } from "@sincpro/criteria/engine/pivot";
+import { isCollection, isWhole, recordsIn } from "@sincpro/criteria/engine/related";
+import type { ResolutionContext } from "@sincpro/criteria/engine/resolve";
+import { resolve } from "@sincpro/criteria/engine/resolve";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
 import type { Meta } from "@sincpro/criteria/meta/meta";
-import type { Bucket, Page } from "@sincpro/criteria/page/page";
+import { isRelational } from "@sincpro/criteria/meta/meta";
+import type { Bucket, Dropped, Page, Pivot } from "@sincpro/criteria/page/page";
 import { validate } from "@sincpro/criteria/validate";
+
+/** The clock of whoever asks: a zone, or everything a dynamic value reads. UTC without one. */
+export type Clock = string | ResolutionContext;
+
+/** How many records of a relation come with each record when its node asks for no page. */
+const NESTED_LIMIT = 40;
+
+/** A criteria as it is run: the rows that match it, and what the model could not answer. */
+interface Asked<T> {
+  criteria: Criteria<T>;
+  dropped: Dropped[];
+  matching: T[];
+  zone: string | undefined;
+}
+
+/**
+ * The criteria read as a server reads it: its days and dynamic values on the clock of the caller,
+ * then each value by the type of its field.
+ *
+ * @throws {InvalidCriteria} when it asks for something the model refuses.
+ */
+function read<T>(
+  rows: readonly T[],
+  written: Criteria<T>,
+  meta: Meta,
+  clock: Clock | undefined,
+): Asked<T> {
+  const resolution = typeof clock === "string" ? { timeZone: clock } : clock;
+  const selection = resolve(written.selection, resolution, meta);
+  const totals = resolve(
+    written.grouping?.where_measures as Expression | undefined,
+    resolution,
+    describeMeasures(written.grouping, meta),
+  );
+  const { criteria, dropped, refused } = validate<T>(
+    {
+      ...written,
+      ...(selection && { selection }),
+      ...(totals && { grouping: { ...written.grouping, where_measures: totals } }),
+    } as Criteria<T>,
+    meta,
+  );
+  if (refused[0] !== undefined) throw new InvalidCriteria(refused[0].message);
+  return {
+    criteria,
+    dropped,
+    matching: filtered(rows, criteria.selection, meta, resolution),
+    zone: resolution?.timeZone,
+  };
+}
+
+/** Whether a criteria asks for the first rows of every group, and not for a page of them all. */
+function asksRowsOfGroups<T>({ grouping, pagination }: Criteria<T>): boolean {
+  const isGrouped = (grouping?.group_by ?? []).length > 0;
+  return isGrouped && pageAsked(pagination) && pagination?.limit !== 0;
+}
+
+/**
+ * The names a specification brings besides the identity: what it names, or the display when it
+ * names none — an empty specification is a reference (sincpro_framework's `Meta.masked`).
+ */
+function brought(specification: Specification, meta: Meta): string[] {
+  const named = Object.keys(specification);
+  return named.length === 0 && meta.display ? [meta.display] : named;
+}
+
+/**
+ * A relation as a server brings it: the records it holds, answered by the node that names it — a
+ * criteria of its own, with its filter, its order, its page and what to bring of each.
+ *
+ *     lines: { order: [{ field: "quantity", descending: true }], pagination: { limit: 1 } }
+ *         ->  { items: [the largest line], count: { value: 2, exact: true }, cursor: "eyJ…" }
+ *
+ * Context: a page that goes on holds the first of the records, and they say nothing of the rest:
+ * each is cut to what the node brings, and the page keeps its count and its cursor.
+ *
+ * 1. A to-one: its record, or `null` when the node's filter leaves it out.
+ * 2. A page: its first records as the node asks them, 40 when it does not say how many.
+ * Final: a list written as a list stays one, whole unless the node says how many.
+ */
+function related(
+  held: unknown,
+  node: Criteria,
+  definition: Meta,
+  clock: Clock | undefined,
+): unknown {
+  const isPage = isCollection(held);
+  if (isPage && !isWhole(held)) {
+    const cut = (one: unknown): unknown => masked(one, node.specification, definition, clock);
+    return { ...held, items: held.items?.map(cut) ?? null };
+  }
+  const records = recordsIn(held) as readonly AnyRecord[];
+  const limit = node.pagination?.limit ?? (isPage ? NESTED_LIMIT : records.length);
+  const asked = { ...node, grouping: {}, pagination: { limit } };
+  const { rows, count, cursor } = answer(records, asked, definition, clock);
+  if (isPage) return { items: rows, count, cursor };
+  return Array.isArray(held) ? rows : (rows[0] ?? null);
+}
+
+/**
+ * One record as the wire hands it back under a specification (sincpro_framework's `cut_record`).
+ *
+ *     masked(row, undefined, meta)        → the record whole: nothing was asked
+ *     masked(row, {}, meta)               → { dataset_id, name }   a reference: identity, display
+ *     masked(row, { encoding: {} }, meta) → { dataset_id, encoding }
+ *
+ * The identity always travels: a record whose id did not cannot be opened, refreshed or cached.
+ * A field named but absent travels as `null`, as the server writes it.
+ *
+ * Context: a screen that reads a reference (`matching`) and then a field the reference does not
+ * carry draws nothing against a real backend; here it draws nothing too.
+ *
+ * 1. Nothing asked, or not a record: as it is.
+ * 2. The identity, then each name the specification brings (`brought`).
+ *    2.1 A relation is read by its own node ({@link related}).
+ *    2.2 An embedded value is cut by the field's `definition`, in turn — each item of a list.
+ *    2.3 A relation whose `definition` is not here goes as it came: the engine has no model of the
+ *        other side, the same reason `validate` keeps its node unchecked.
+ * Final: a new record holding only those fields, in that order.
+ */
+export function masked<T>(
+  record: T,
+  specification: Specification<T> | undefined,
+  meta: Meta,
+  clock?: Clock,
+): T {
+  if (specification === undefined || record === null || typeof record !== "object")
+    return record;
+  const source = record as AnyRecord;
+  const nodes = specification as Readonly<Record<string, Criteria | undefined>>;
+  const out: AnyRecord = meta.identity
+    ? { [meta.identity]: source[meta.identity] ?? null }
+    : {};
+  for (const name of brought(specification as Specification, meta)) {
+    const value = source[name] ?? null;
+    const node = nodes[name] ?? {};
+    const field = meta.fields[name];
+    const definition = field?.definition ?? undefined;
+    const cut = (one: unknown): unknown =>
+      definition === undefined ? one : masked(one, node.specification, definition, clock);
+    if (field !== undefined && definition !== undefined && isRelational(field)) {
+      out[name] = related(value, node, definition, clock);
+    } else {
+      out[name] = Array.isArray(value) ? value.map(cut) : cut(value);
+    }
+  }
+  return out as T;
+}
 
 /**
  * The page a criteria asks for, out of the rows given.
@@ -18,32 +179,44 @@ import { validate } from "@sincpro/criteria/validate";
  * would refuse is thrown, also as a server would, because a page ordered by a column that
  * cannot be paged is not a page with a warning — it is a page missing rows. Each record comes
  * back as the specification masks it ({@link masked}): `matching`'s reference is its identity
- * and its display, never the record whole.
+ * and its display, never the record whole, and a relation it names is a criteria of its own.
+ *
+ * A criteria that groups and asks a page of rows is answered the first rows of every group, as many
+ * of each as the page says: `count` is then how many came, and there is no cursor, because each
+ * group goes on by its own.
  *
  * @throws {InvalidCriteria} when the criteria asks for something the model refuses.
  *
  * @example
  * answer(rows, criteria().selection(["encoding", "=", "utf-8"]).limit(20), meta);
+ *
+ * @example
+ * // since the midnight of today in La Paz
+ * answer(rows, criteria().selection(["placed_at", ">=", dynamic.today()]), meta, "America/La_Paz");
  */
 export function answer<T = AnyRecord>(
   rows: readonly T[],
   written: CriteriaFor<T>,
   meta: Meta,
+  clock?: Clock,
 ): Page<T> {
-  const { criteria, dropped, refused } = validate<T>(plain(written), meta);
-  if (refused.length > 0) throw new InvalidCriteria(refused[0]!.message);
-
-  const matching = filtered(rows, criteria.selection, meta);
+  const { criteria, dropped, matching, zone } = read(rows, plain(written), meta, clock);
   const sorts = orderingFor(criteria, meta);
-  const page = paginate(sortRows(matching, sorts, meta), criteria, sorts, meta);
+  const ofGroups = asksRowsOfGroups(criteria);
+  const page: Paged<T> = ofGroups
+    ? { rows: firstOfEachGroup(matching, criteria, meta, zone), cursor: null }
+    : paginate(sortRows(matching, sorts, meta), criteria, sorts, meta);
 
   return {
     // Masked after paging: the cursor was minted from the whole row, as the server mints it.
-    rows: page.rows.map((row) => masked(row, criteria.specification, meta)),
+    rows: page.rows.map((row) => masked(row, criteria.specification, meta, clock)),
     cursor: page.cursor,
     // In memory there is nothing to cap: the rows are all here, so the count is exact
     // whatever the criteria was willing to settle for.
-    count: criteria.count === "none" ? null : { value: matching.length, exact: true },
+    count:
+      criteria.count === "none"
+        ? null
+        : { value: ofGroups ? page.rows.length : matching.length, exact: true },
     meta,
     dropped,
   };
@@ -55,30 +228,60 @@ export function answer<T = AnyRecord>(
  * A grouped answer is a page of buckets — the engine gives them a field name of their own and
  * the same envelope around them — so this is the same shape as {@link answer}, with `rows`
  * holding the buckets of the first level's page and `groupsCount` how many groups it makes in
- * all. Every group is in hand here, so that count is always exact.
+ * all. Every group is in hand here, so that count is always exact. `count` is the one the page
+ * of records beside the groups carries.
  *
  * @throws {InvalidCriteria} when the criteria asks for something the model refuses.
+ *
+ * @example
+ * // a date-time cut into months on the caller's clock
+ * answerGroups(rows, criteria().groupBy(["placed_at", "month"]), meta, "America/La_Paz");
  */
 export function answerGroups<T = AnyRecord>(
   rows: readonly T[],
   written: CriteriaFor<T>,
   meta: Meta,
-  zone?: string,
+  clock?: Clock,
 ): Page<Bucket<T>> {
   const asked = plain(written);
-  // Before `validate` drops a to-many level: a memory store refuses the relation by name.
+  // A relation is the database's to follow: said by name before the model is asked about it.
   refuseAsMemory(asked.grouping, meta);
-  const { criteria, dropped, refused } = validate<T>(asked, meta);
-  if (refused.length > 0) throw new InvalidCriteria(refused[0]!.message);
-
-  const matching = filtered(rows, criteria.selection, meta);
+  const { criteria, dropped, matching, zone } = read(rows, asked, meta, clock);
   const { buckets, groupsCount } = groupsOf(matching, criteria, meta, zone);
+  const answered = asksRowsOfGroups(criteria)
+    ? firstOfEachGroup(matching, criteria, meta, zone)
+    : matching;
   return {
     rows: buckets,
     cursor: null,
-    count: criteria.count === "none" ? null : { value: matching.length, exact: true },
+    count: criteria.count === "none" ? null : { value: answered.length, exact: true },
     meta,
     dropped,
     groupsCount,
   };
+}
+
+/**
+ * The pivot of two axes over the rows a criteria matches: read, filtered and refused as
+ * {@link answerGroups} does it, with each axis a level of the grouping.
+ *
+ * @throws {InvalidCriteria} when an axis is a field the model cannot split by.
+ *
+ * @example
+ * answerPivot(rows, criteria(), { rows: ["encoding"], columns: [["placed_at", "month"]] }, meta);
+ */
+export function answerPivot<T = AnyRecord>(
+  rows: readonly T[],
+  written: CriteriaFor<T>,
+  axes: Axes<T>,
+  meta: Meta,
+  clock?: Clock,
+): Pivot {
+  const grouping = {
+    group_by: [...axes.rows, ...axes.columns].map((one) => readLevel<T>(one)),
+    ...(axes.measures && { measures: axes.measures }),
+  };
+  refuseAsMemory(grouping, meta);
+  const { matching, zone } = read(rows, { ...plain(written), grouping }, meta, clock);
+  return pivotOf(matching, axes, zone, meta);
 }

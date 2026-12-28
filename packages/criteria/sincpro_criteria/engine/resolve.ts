@@ -1,9 +1,10 @@
 import { isDynamic } from "@sincpro/criteria/criteria/dynamic";
-import { conditionsOf, isAll, isAny } from "@sincpro/criteria/criteria/expression";
+import { isAll, isAny } from "@sincpro/criteria/criteria/expression";
+import type { Filter } from "@sincpro/criteria/criteria/filter";
+import { isTriple } from "@sincpro/criteria/criteria/filter";
 import type {
   AnyRecord,
   Condition,
-  Dynamic,
   Expression,
   FromContext,
   Grain,
@@ -18,7 +19,13 @@ import type {
 import { InvalidCriteria, UNITS } from "@sincpro/criteria/criteria/grammar";
 import type { Wall } from "@sincpro/criteria/engine/clock";
 import { instantOf, wallOf } from "@sincpro/criteria/engine/clock";
-import { readInstant } from "@sincpro/criteria/engine/temporal";
+import {
+  isCalendarDate,
+  isInstant,
+  isWallTime,
+  readInstant,
+} from "@sincpro/criteria/engine/temporal";
+import type { FieldType, Meta } from "@sincpro/criteria/meta/meta";
 
 /**
  * What a dynamic value needs to become a literal: the instant, the timezone, and where to read.
@@ -193,18 +200,13 @@ function readPath(source: Record<string, unknown>, path: string, what: string): 
 
 /** A value that has to be a date: itself, or the ISO text a context may hold it as. */
 function dateRead(given: unknown): Anchor {
-  if (given instanceof Date && !Number.isNaN(given.getTime())) return { at: given };
-  if (typeof given === "string") {
-    const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(given);
-    if (day) return { date: plain(Number(day[1]), Number(day[2]), Number(day[3])) };
-    // Text with a time and no offset is UTC, as the engine reads it; `Date` would call it local.
-    const zoned = /(Z|[+-]\d{2}:?\d{2})$/.test(given) ? given : `${given}Z`;
-    const at = readInstant(zoned);
-    if (at !== undefined) return { at };
+  const at = readInstant(given);
+  if (at === undefined) {
+    throw new InvalidCriteria(
+      `a value that is moved or snapped is not a date: ${String(given)}`,
+    );
   }
-  throw new InvalidCriteria(
-    `a value that is moved or snapped is not a date: ${String(given)}`,
-  );
+  return isCalendarDate(given) ? { date: wallOf(at, "UTC") } : { at };
 }
 
 function settle(resolution: ResolutionContext): Settled {
@@ -230,26 +232,64 @@ function anchorOf(value: Today | Now | FromContext | Param, settled: Settled): u
   }
 }
 
-/** The literal a dynamic value stands for. */
-function valueOf(value: Today | Now | FromContext | Param, settled: Settled): Value {
+/** The literal a dynamic value stands for, asked of a field of `type`. */
+function valueOf(
+  value: Today | Now | FromContext | Param,
+  settled: Settled,
+  type: FieldType | undefined,
+): Value {
   const read = anchorOf(value, settled);
-  if (value.plus === undefined && value.start_of === undefined) {
-    return value.$ === "today" || value.$ === "now"
-      ? finished(read as Anchor)
-      : (read as Value);
+  const isClock = value.$ === "today" || value.$ === "now";
+  const isMoved = value.plus !== undefined || value.start_of !== undefined;
+  if (!isClock && !isMoved && !(read instanceof Date)) {
+    return onItsClock(read as Value, settled, type);
   }
-  let anchor = value.$ === "today" || value.$ === "now" ? (read as Anchor) : dateRead(read);
+  let anchor = isClock ? (read as Anchor) : dateRead(read);
   if (value.plus !== undefined) anchor = moved(anchor, value.plus, settled);
   if (value.start_of !== undefined) anchor = snappedAnchor(anchor, value.start_of, settled);
-  return finished(anchor);
+  return written(anchor, settled, type);
 }
 
-function finished(anchor: Anchor): Value {
-  return "date" in anchor ? dateText(anchor.date) : anchor.at.toISOString();
+/**
+ * A day or an instant as a field of `type` holds it, on the clock of the resolution: a day asked of
+ * a date-time is its midnight there, and an instant asked of a date is the day it falls on there.
+ * Any other field, or one nobody described, gets what was read.
+ *
+ *     the 10th, in La Paz   ->  "2026-01-10", or "2026-01-10T04:00:00.000Z" for a date-time
+ *     02:00Z on the 10th    ->  "2026-01-10T02:00:00.000Z", or "2026-01-09" for a date
+ */
+function written(anchor: Anchor, settled: Settled, type: FieldType | undefined): string {
+  if ("date" in anchor) {
+    if (type !== "datetime") return dateText(anchor.date);
+    return instantOf(anchor.date, settled.timeZone).toISOString();
+  }
+  if (type !== "date") return anchor.at.toISOString();
+  return dateText(wallOf(anchor.at, settled.timeZone));
 }
 
-/** The `[start, end)` a period covers, in dates of the timezone. */
-function rangeOf(period: Period, settled: Settled): [string, string] {
+/**
+ * Whether what a value says to a field of `type` depends on a clock: a day asked of a date-time,
+ * whose midnight is another instant in each zone, or a moment asked of a date.
+ */
+function asksAClock(value: unknown, type: FieldType | undefined): boolean {
+  if (type !== "datetime" && type !== "date") return false;
+  return isInstant(value) && isCalendarDate(value) === (type === "datetime");
+}
+
+/**
+ * A literal as a field of `type` holds it, on the clock of the resolution ({@link written}). A
+ * moment that names no zone names its own day.
+ *
+ *     "2026-01-10" over a date-time, in La Paz   ->  "2026-01-10T04:00:00.000Z"
+ *     "2026-01-10T02:00:00Z" over a date, there  ->  "2026-01-09"
+ */
+function onItsClock(value: Value, settled: Settled, type: FieldType | undefined): Value {
+  if (!asksAClock(value, type)) return value;
+  return isWallTime(value) ? value.slice(0, 10) : written(dateRead(value), settled, type);
+}
+
+/** The `[start, end)` a period covers, in days of the timezone. */
+function rangeOf(period: Period, settled: Settled): [Wall, Wall] {
   const today = dateOnly(wallOf(settled.now, settled.timeZone));
   const day = (wall: Wall, span: Span): Wall => onCalendar(wall, span);
 
@@ -257,12 +297,12 @@ function rangeOf(period: Period, settled: Settled): [string, string] {
     const [grain, away] = NAMED_STARTS[period.name];
     const unit = ONE_OF[grain];
     const start = snapped(day(today, scaled(unit, away)), grain, settled.weekStartsOn);
-    return [dateText(start), dateText(day(start, unit))];
+    return [start, day(start, unit)];
   }
 
   const unit = ONE_OF[period.unit];
   const current = snapped(today, period.unit, settled.weekStartsOn);
-  const units = (amount: number): string => dateText(day(current, scaled(unit, amount)));
+  const units = (amount: number): Wall => day(current, scaled(unit, amount));
   const including = period.include_current === true;
   if (period.last !== undefined) {
     return [units(-(including ? period.last - 1 : period.last)), units(including ? 1 : 0)];
@@ -271,42 +311,70 @@ function rangeOf(period: Period, settled: Settled): [string, string] {
   return [units(including ? 0 : 1), units(next + (including ? 0 : 1))];
 }
 
-function itemOf(value: Value, field: string, settled: Settled): Value {
+function itemOf(
+  value: Value,
+  field: string,
+  settled: Settled,
+  type: FieldType | undefined,
+): Value {
   if (isDynamic(value) && value.$ === "period") {
     throw new InvalidCriteria(
       `a period is a range and cannot be one item of a list; '${field}' asked for it so`,
     );
   }
-  if (isDynamic(value) && value.$ !== "field") return valueOf(value, settled);
-  return value;
+  if (!isDynamic(value)) return onItsClock(value, settled, type);
+  return value.$ === "field" ? value : valueOf(value, settled, type);
 }
 
 /** One condition with its dynamic values read; a period becomes the two bounds it stands for. */
-function resolved(condition: Condition, settled: Settled): Expression {
-  const { value } = condition;
+function resolved(
+  condition: Condition,
+  settled: Settled,
+  type: FieldType | undefined,
+): Expression {
+  const { field, value } = condition;
   if (isDynamic(value) && value.$ === "period") {
     if (condition.operator !== "between") {
       throw new InvalidCriteria(
         `a period is a range and takes the operator 'between'; ` +
-          `'${condition.field}' asked it with '${condition.operator}'`,
+          `'${field}' asked it with '${condition.operator}'`,
       );
     }
     const [start, end] = rangeOf(value, settled);
     return {
       all: [
-        { field: condition.field, operator: ">=", value: start },
-        { field: condition.field, operator: "<", value: end },
+        { field, operator: ">=", value: written({ date: start }, settled, type) },
+        { field, operator: "<", value: written({ date: end }, settled, type) },
       ],
     };
   }
   if (Array.isArray(value)) {
-    return { ...condition, value: value.map((one) => itemOf(one, condition.field, settled)) };
+    return { ...condition, value: value.map((one) => itemOf(one, field, settled, type)) };
   }
-  return { ...condition, value: itemOf(value, condition.field, settled) };
+  return { ...condition, value: itemOf(value, field, settled, type) };
 }
 
-function readByServer(value: Value): value is Dynamic {
-  return isDynamic(value) && value.$ !== "field";
+/**
+ * Whether a filter holds a value that is read before any row is, anywhere in it: a dynamic one —
+ * alone or as an item of a list; a column against another (`field`) is the row's own —, or, with
+ * the model's `meta`, one that depends on a clock ({@link asksAClock}).
+ */
+export function readsBeforeTheRow<T = AnyRecord>(filter: Filter<T>, meta?: Meta): boolean {
+  const inside = (part: Filter<T>): boolean => readsBeforeTheRow(part, meta);
+  if (!isTriple(filter)) {
+    if ("all" in filter) return filter.all.some(inside);
+    if ("any" in filter) return filter.any.some(inside);
+    if ("negate" in filter) return inside(filter.negate);
+    if ("through" in filter) {
+      const related = meta?.fields[filter.through]?.definition ?? undefined;
+      return readsBeforeTheRow(filter.selection, related);
+    }
+  }
+  const value = isTriple(filter) ? filter[2] : filter.value;
+  const type = meta?.fields[isTriple(filter) ? filter[0] : filter.field]?.type;
+  const isRead = (one: Value): boolean =>
+    isDynamic(one) ? one.$ !== "field" : asksAClock(one, type);
+  return Array.isArray(value) ? value.some(isRead) : isRead(value);
 }
 
 /**
@@ -319,34 +387,29 @@ function readByServer(value: Value): value is Dynamic {
 export function hasDynamicValues<T = AnyRecord>(
   expression: Expression<T> | undefined,
 ): boolean {
-  if (expression !== undefined && "through" in expression) {
-    return hasDynamicValues(expression.selection);
-  }
-  if (expression !== undefined && ("all" in expression || "any" in expression)) {
-    const parts: Expression<T>[] = "all" in expression ? expression.all : expression.any;
-    return parts.some((part) => hasDynamicValues(part));
-  }
-  if (expression !== undefined && "negate" in expression) {
-    return hasDynamicValues(expression.negate);
-  }
-  return conditionsOf(expression).some(
-    (one) =>
-      readByServer(one.value) ||
-      (Array.isArray(one.value) && one.value.some((item) => readByServer(item))),
-  );
+  return expression !== undefined && readsBeforeTheRow(expression);
 }
 
+/** The same tree with each condition read, the fields described by the model of its own record. */
 function rebuilt(
   expression: Expression,
-  leaf: (condition: Condition) => Expression,
+  settled: Settled,
+  meta: Meta | undefined,
 ): Expression {
-  if ("field" in expression) return leaf(expression);
-  if (isAll(expression)) return { all: expression.all.map((part) => rebuilt(part, leaf)) };
-  if (isAny(expression)) return { any: expression.any.map((part) => rebuilt(part, leaf)) };
-  if ("through" in expression) {
-    return { through: expression.through, selection: rebuilt(expression.selection, leaf) };
+  const inner = (part: Expression): Expression => rebuilt(part, settled, meta);
+  if ("field" in expression) {
+    return resolved(expression, settled, meta?.fields[expression.field]?.type);
   }
-  return { negate: rebuilt(expression.negate, leaf) };
+  if (isAll(expression)) return { all: expression.all.map(inner) };
+  if (isAny(expression)) return { any: expression.any.map(inner) };
+  if ("through" in expression) {
+    const related = meta?.fields[expression.through]?.definition ?? undefined;
+    return {
+      through: expression.through,
+      selection: rebuilt(expression.selection, settled, related),
+    };
+  }
+  return { negate: inner(expression.negate) };
 }
 
 /**
@@ -355,9 +418,12 @@ function rebuilt(
  * The tree stays symbolic until it is used, and the server is the one that resolves it: with its
  * own clock, its own timezone and its own context. This is the same step for a client that
  * answers a filter over rows it already holds. Dates come out as `YYYY-MM-DD` and instants as
- * UTC ISO text, which is what the engine writes.
+ * UTC ISO text, which is what the engine writes. With the model's `meta`, each comes out as its
+ * field holds it, and so does a day or a moment written in the filter: a day asked of a date-time
+ * is that day's midnight on the clock of `timeZone`, and a moment asked of a date is the day it is
+ * there.
  *
- * A tree with nothing dynamic is handed back as it came. What cannot be read — a context key
+ * A tree with nothing to read is handed back as it came. What cannot be read — a context key
  * that is absent, a period asked with `=` — is refused naming it, because a filter that quietly
  * dropped the condition would bring back more than was asked for.
  *
@@ -373,10 +439,8 @@ function rebuilt(
 export function resolve<T = AnyRecord>(
   expression: Expression<T> | undefined,
   resolution: ResolutionContext = {},
+  meta?: Meta,
 ): Expression<T> | undefined {
-  if (expression === undefined || !hasDynamicValues(expression)) return expression;
-  const settled = settle(resolution);
-  return rebuilt(expression as Expression, (condition) =>
-    resolved(condition, settled),
-  ) as Expression<T>;
+  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
+  return rebuilt(expression as Expression, settle(resolution), meta) as Expression<T>;
 }

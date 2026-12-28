@@ -47,12 +47,12 @@ The layout says what each part is:
    an untyped criteria still fits.
 6. **The engine agrees with the database.** `matches` answers what SQL answers, including
    where SQL is odd, and a cursor minted here reads there. Anything that changes an operator's
-   meaning needs the reason written down and a test both sides would pass.
+   meaning needs the reason written down and a case in the shared files, which both sides pass.
 7. **No guessing with dates.** `Date.parse("utf-8")` is a day in 2001. Use `readInstant`.
 8. **English, everywhere.** Identifiers, comments, docs, commit messages.
 9. **The parity fixtures are the framework's, byte for byte.** `tests/criteria-parity.json`,
-   `tests/criteria-resolution.json`, `tests/contract-parity.json` and `criteria.schema.json` are
-   written by sincpro_framework and copied with `make sync-parity`; never edited or formatted here
+   `tests/criteria-answers.json`, `tests/criteria-resolution.json`, `tests/contract-parity.json`
+   and `criteria.schema.json` are written by sincpro_framework and copied with `make sync-parity`; never edited or formatted here
    (each is in `.prettierignore`), or `make check-parity` fails on bytes even when the content
    agrees. A new fixture goes into `CONTRACT` in the Makefile and into `.prettierignore` together.
 

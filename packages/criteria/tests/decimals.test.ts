@@ -73,13 +73,17 @@ const rows = [
 ];
 
 describe("a decimal read exactly, never through Number", () => {
-  it("drops the zeros that change nothing and refuses what is not a number", () => {
-    assert.deepEqual(readDecimal("010.500"), { negative: false, whole: "10", fraction: "5" });
-    assert.deepEqual(readDecimal("-0.00"), { negative: false, whole: "0", fraction: "" });
-    assert.deepEqual(readDecimal(12.25), { negative: false, whole: "12", fraction: "25" });
+  it("reads every digit and its places, and refuses what is not a number", () => {
+    assert.deepEqual(readDecimal("010.500"), { digits: 10500n, scale: 3 });
+    assert.deepEqual(readDecimal("-0.00"), { digits: 0n, scale: 2 });
+    assert.deepEqual(readDecimal(12.25), { digits: 1225n, scale: 2 });
+    assert.deepEqual(
+      readDecimal("0E-8"),
+      { digits: 0n, scale: 8 },
+      "as Python writes a zero",
+    );
+    assert.deepEqual(readDecimal(1e-7), { digits: 1n, scale: 7 }, "as JavaScript writes it");
     assert.equal(readDecimal("1.2.3"), undefined);
-    assert.equal(readDecimal("1e-7"), undefined);
-    assert.equal(readDecimal(1e-7), undefined);
     assert.equal(readDecimal(null), undefined);
   });
 

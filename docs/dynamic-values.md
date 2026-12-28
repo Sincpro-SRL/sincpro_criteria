@@ -126,10 +126,14 @@ a month end clamps (31 January plus a month is 28 February), a day across a cloc
 a day, and everything is UTC except where a calendar boundary falls. A period is closed at its
 start and open at its end, and `last`/`next` leave the current unit out unless `includeCurrent`.
 
-Rows in hand are narrowed the same way: `filtered(rows, filter, meta, { now })` reads each dynamic
-value once, with the instant it is given — and `resolve(filter, { now, timeZone, context })` is
-the step on its own, for what a form hint or a test needs. What a client resolves stays on the
-client. `meta.resolvers` lists what the server reads, so a filter builder offers «Today» and
+A day belongs to a clock. `today()`, a named period and the start of one are days: over a date-time each
+is its midnight on the timezone, and `now()` over a day is the day it is there. A day written in the
+filter (`"2026-03-07"`) is read the same way.
+
+Rows in hand are narrowed the same way: `filtered(rows, filter, meta, { now, timeZone })` reads each
+dynamic value once, on the clock it is given — with `meta`, which says whether a field holds days or
+instants — and `resolve(filter, { now, timeZone, context }, meta)` is the step on its own, for what
+a form hint or a test needs. What a client resolves stays on the client. `meta.resolvers` lists what the server reads, so a filter builder offers «Today» and
 «This month» from what the backend says. What every value reads to is held to
 `tests/criteria-resolution.json`, written by hand in the framework, so both engines agree.
 

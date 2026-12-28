@@ -1,4 +1,5 @@
 import type { AnyRecord } from "@sincpro/criteria/criteria/grammar";
+import { decimalText, plus, readDecimal } from "@sincpro/criteria/engine/decimal";
 import type { Bucket } from "@sincpro/criteria/page/page";
 
 /**
@@ -49,7 +50,7 @@ export function derive<T = AnyRecord>(
  */
 export function percentOfTotal<T = AnyRecord>(measure: string): Derivation<T> {
   return (bucket, level) => {
-    const whole = level.reduce((total, one) => total + numberOf(one, measure), 0);
+    const whole = totalOf(level, measure);
     return whole === 0 ? 0 : numberOf(bucket, measure) / whole;
   };
 }
@@ -64,8 +65,7 @@ export function percentOfTotal<T = AnyRecord>(measure: string): Derivation<T> {
  * derive(byMonth, { running: cumulative("total") });
  */
 export function cumulative<T = AnyRecord>(measure: string): Derivation<T> {
-  return (_bucket, level, at) =>
-    level.slice(0, at + 1).reduce((total, one) => total + numberOf(one, measure), 0);
+  return (_bucket, level, at) => totalOf(level.slice(0, at + 1), measure);
 }
 
 /**
@@ -93,4 +93,12 @@ export function numberOf<T>(bucket: Bucket<T>, measure: string): number {
   if (measure === "count") return bucket.count;
   const value = bucket.measures?.[measure];
   return value === null || value === undefined ? 0 : Number(value);
+}
+
+/** One measure of several groups added up, digit by digit: `0.1` and `0.2` are `0.3`. */
+function totalOf<T>(level: readonly Bucket<T>[], measure: string): number {
+  const amounts = level.map((one) => numberOf(one, measure));
+  const exact = amounts.map(readDecimal).filter((one) => one !== undefined);
+  if (exact.length < amounts.length) return amounts.reduce((total, one) => total + one, 0);
+  return exact.length === 0 ? 0 : Number(decimalText(exact.reduce(plus)));
 }
