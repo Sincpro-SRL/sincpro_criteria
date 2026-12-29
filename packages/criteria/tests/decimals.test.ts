@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Meta } from "@sincpro/criteria";
-import { criteria, filtered, matches } from "@sincpro/criteria";
-import { answer, compareDecimals, holds, readDecimal } from "@sincpro/criteria/engine";
+import { criteria, filtered, matches, measure } from "@sincpro/criteria";
+import {
+  answer,
+  answerGroups,
+  cellOf,
+  compareDecimals,
+  holds,
+  pivotOf,
+  readDecimal,
+} from "@sincpro/criteria/engine";
 
 /**
  * An invoice the way the engine sends it: `amount` is a `Decimal`, so it travels as text and
@@ -73,14 +81,38 @@ const rows = [
 ];
 
 describe("a decimal read exactly, never through Number", () => {
-  it("drops the zeros that change nothing and refuses what is not a number", () => {
-    assert.deepEqual(readDecimal("010.500"), { negative: false, whole: "10", fraction: "5" });
-    assert.deepEqual(readDecimal("-0.00"), { negative: false, whole: "0", fraction: "" });
-    assert.deepEqual(readDecimal(12.25), { negative: false, whole: "12", fraction: "25" });
+  it("reads every digit and its places, and refuses what is not a number", () => {
+    assert.deepEqual(readDecimal("010.500"), { digits: 10500n, scale: 3 });
+    assert.deepEqual(readDecimal("-0.00"), { digits: 0n, scale: 2 });
+    assert.deepEqual(readDecimal(12.25), { digits: 1225n, scale: 2 });
+    assert.deepEqual(
+      readDecimal("0E-8"),
+      { digits: 0n, scale: 8 },
+      "as Python writes a zero",
+    );
+    assert.deepEqual(readDecimal(1e-7), { digits: 1n, scale: 7 }, "as JavaScript writes it");
     assert.equal(readDecimal("1.2.3"), undefined);
-    assert.equal(readDecimal("1e-7"), undefined);
-    assert.equal(readDecimal(1e-7), undefined);
     assert.equal(readDecimal(null), undefined);
+  });
+
+  it("tells a long text is no number without reading it over and over", () => {
+    const from = performance.now();
+    assert.equal(readDecimal(`${"1".repeat(100_000)}x`), undefined);
+    assert.ok(performance.now() - from < 1000);
+  });
+
+  it("shares an amount smaller than its places", () => {
+    const [share] = answerGroups(
+      [
+        { ...rows[0]!, amount: "0.0000000000000000000000000001" },
+        { ...rows[0]!, amount: "0.0000000000000000000000000000" },
+      ],
+      criteria()
+        .groupBy("state")
+        .measures({ share: measure.avg("amount") }),
+      invoiceMeta,
+    ).rows;
+    assert.equal(share!.measures?.share, "0.00000000000000000000000000005");
   });
 
   it("compares as a NUMERIC column does", () => {
@@ -161,6 +193,25 @@ describe("a page of decimals", () => {
       [...first.rows, ...next.rows].map((row) => row.id),
       ["d", "a", "b", "c"],
     );
+  });
+});
+
+describe("a crossing of decimals", () => {
+  it("writes an amount alike in the rows, the cells and the margins", () => {
+    const paid = [
+      { ...rows[0]!, state: "draft", amount: "10.0" },
+      { ...rows[0]!, state: "confirmed", amount: "10.00" },
+    ];
+    const pivot = pivotOf(
+      paid,
+      { rows: ["amount"], columns: ["state"] },
+      undefined,
+      invoiceMeta,
+    );
+
+    assert.deepEqual(pivot.rows, [["10.0"]]);
+    assert.equal(cellOf(pivot, ["10.0"], ["confirmed"])?.count, 1);
+    assert.equal(cellOf(pivot, ["10.0"], ["draft"])?.count, 1);
   });
 });
 

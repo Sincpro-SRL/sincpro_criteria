@@ -1,150 +1,145 @@
 import type { Value } from "@sincpro/criteria/criteria/grammar";
+import type { Decimal } from "@sincpro/criteria/engine/decimal";
+import {
+  compareDecimals,
+  decimalText,
+  readDecimal,
+  shortest,
+  sideOf,
+} from "@sincpro/criteria/engine/decimal";
 import { readInstant } from "@sincpro/criteria/engine/temporal";
-import type { Meta } from "@sincpro/criteria/meta/meta";
+import type { FieldType, Meta } from "@sincpro/criteria/meta/meta";
 
 /** Whether the model marks this field `exact`: a decimal, compared as a number. */
 export function isExact(meta: Meta | undefined, field: string): boolean {
   return meta?.fields[field]?.exact === true;
 }
 
+/**
+ * How the values of a field are compared:
+ *
+ * - `true`: a decimal, digit by digit, however many zeros it carries;
+ * - `"text"`: as it is written, even when it writes a date;
+ * - `false`: as it looks, and two dates by the instant they name — what a date does, and what a
+ *   field nobody described can do.
+ */
+export type Comparing = boolean | "text";
+
+/** The types whose values are texts, whatever they write. */
+const OF_TEXT: readonly FieldType[] = ["text", "text[]", "translated"];
+
+/** How the model says the values of this field are compared. */
+export function comparingOf(meta: Meta | undefined, field: string): Comparing {
+  if (isExact(meta, field)) return true;
+  const type = meta?.fields[field]?.type;
+  return type !== undefined && OF_TEXT.includes(type) ? "text" : false;
+}
+
 /** Whether a value is the absence of one. JSON carries `null`; a missing key is `undefined`. */
-export function missing(value: unknown): boolean {
+export function missing(value: unknown): value is null | undefined {
   return value === null || value === undefined;
 }
 
-/**
- * A value as something that can be ordered.
- *
- * A `Date` becomes its time, and so does a string compared against a `Date` — a filter that
- * travelled through JSON carries the date as text, and comparing that text against a `Date`
- * object would be a comparison between a string and `[object Date]`.
- */
-function ordered(value: unknown, against: unknown): number | string | boolean {
-  if (value instanceof Date) return value.getTime();
-  if (against instanceof Date && typeof value === "string") {
-    // Read strictly, or a text column compared against a date turns "utf-8" into a day in
-    // 2001 and the comparison answers something. See `engine/temporal.ts`.
-    const parsed = readInstant(value);
-    if (parsed !== undefined) return parsed.getTime();
-  }
-  return value as number | string | boolean;
-}
-
-/** A decimal literal as JSON carries one: an optional sign, digits, an optional fraction. */
-const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
-
-/** A decimal read as its parts, with the zeros that change nothing taken off. */
-export interface DecimalParts {
-  negative: boolean;
-  whole: string;
-  fraction: string;
-}
-
-/**
- * A value read as an exact decimal, or `undefined` when it is not one.
- *
- * The engine sends a `Decimal` as text so no digit is lost on the way (`"10.50"`), and a
- * JavaScript number has no exact form for most fractions — so a decimal is compared digit by
- * digit, never through `Number`. A number in exponent form is not read: it already lost the
- * digits a decimal column keeps.
- *
- * @example
- * readDecimal("10.50"); // { negative: false, whole: "10", fraction: "5" }
- * readDecimal("-0.0"); // { negative: false, whole: "0", fraction: "" }
- * readDecimal("1.2.3"); // undefined — an account code, not a number
- */
-export function readDecimal(value: unknown): DecimalParts | undefined {
-  const text = typeof value === "number" ? String(value) : value;
-  if (typeof text !== "string") return undefined;
-  const parts = DECIMAL.exec(text);
-  if (parts === null) return undefined;
-  const whole = parts[2]!.replace(/^0+(?=\d)/, "");
-  const fraction = (parts[3] ?? "").replace(/0+$/, "");
-  const zero = whole === "0" && fraction === "";
-  return { negative: parts[1] === "-" && !zero, whole, fraction };
-}
-
-/**
- * Where one decimal falls against another: negative, zero or positive — exactly, as a
- * `NUMERIC` column compares. `undefined` when either side is not a decimal.
- *
- * @example
- * compareDecimals("10.00", "9.5"); // 1 — as text, "10.00" sorts before "9.5"
- * compareDecimals("10.0", "10.00"); // 0
- */
-export function compareDecimals(mine: unknown, theirs: unknown): number | undefined {
-  const left = readDecimal(mine);
-  const right = readDecimal(theirs);
-  if (left === undefined || right === undefined) return undefined;
-  if (left.negative !== right.negative) return left.negative ? -1 : 1;
-  const magnitude = compareMagnitudes(left, right);
-  return left.negative ? -magnitude : magnitude;
-}
-
-function compareMagnitudes(left: DecimalParts, right: DecimalParts): number {
-  if (left.whole.length !== right.whole.length) {
-    return left.whole.length < right.whole.length ? -1 : 1;
-  }
-  if (left.whole !== right.whole) return left.whole < right.whole ? -1 : 1;
-  const width = Math.max(left.fraction.length, right.fraction.length);
-  const mine = left.fraction.padEnd(width, "0");
-  const theirs = right.fraction.padEnd(width, "0");
-  if (mine === theirs) return 0;
-  return mine < theirs ? -1 : 1;
+/** Whether a value is a list with nothing in it — the question an empty list asks. */
+export function emptyList(value: Value): boolean {
+  return Array.isArray(value) && value.length === 0;
 }
 
 /**
  * Whether two values are the same one, as the engine reads "the same".
  *
  * Lists are compared by their members — `["a"] == ["a"]` is true in the database and false
- * between two arrays in JavaScript — and a date by the instant it names. On a field the model
- * marks `exact` (a decimal), two decimals are the same number however many zeros they carry.
+ * between two arrays in JavaScript — and a date by the instant it names, however it is written.
+ * On a field the model marks `exact` (a decimal), two decimals are the same number however many
+ * zeros they carry; on a text, only the same text is the same ({@link Comparing}).
+ *
+ * @example
+ * sameValue("2026-01-10T00:00:00Z", "2026-01-09T20:00:00-04:00"); // true
+ * sameValue("2026-01-10T00:00:00Z", "2026-01-09T20:00:00-04:00", "text"); // false
+ * sameValue("10.0", "10.00", true); // true
  */
-export function sameValue(mine: unknown, theirs: unknown, exact = false): boolean {
-  if (exact) {
-    const side = compareDecimals(mine, theirs);
-    if (side !== undefined) return side === 0;
-  }
-  if (mine instanceof Date || theirs instanceof Date) {
-    return ordered(mine, theirs) === ordered(theirs, mine);
-  }
+export function sameValue(
+  mine: unknown,
+  theirs: unknown,
+  comparing: Comparing = false,
+): boolean {
+  if (mine === theirs) return true;
   if (Array.isArray(mine) && Array.isArray(theirs)) {
     return (
       mine.length === theirs.length &&
-      mine.every((one, at) => sameValue(one, theirs[at], exact))
+      mine.every((one, at) => sameValue(one, theirs[at], comparing))
     );
   }
-  return mine === theirs;
+  if (comparing === "text") return false;
+  if (comparing) {
+    const side = compareDecimals(mine, theirs);
+    if (side !== undefined) return side === 0;
+  }
+  const mineAt = readInstant(mine);
+  return mineAt !== undefined && mineAt.getTime() === readInstant(theirs)?.getTime();
+}
+
+/** A value with what it is compared by: the digits of an exact number, or the instant of a date. */
+interface Comparable {
+  value: unknown;
+  decimal?: Decimal | undefined;
+  at?: number | undefined;
+}
+
+function comparable(value: unknown, comparing: Comparing): Comparable {
+  if (comparing === "text") return { value };
+  const decimal = comparing ? readDecimal(value) : undefined;
+  if (decimal !== undefined) return { value, decimal };
+  return { value, at: readInstant(value)?.getTime() };
+}
+
+/**
+ * The text two values share when they are the same one ({@link sameValue}): what a group, a cell
+ * of a pivot or a count of the different ones is kept by.
+ *
+ * Its type goes first, or the number `1` and the text `"1"` would be one group.
+ *
+ * @example
+ * keyOf("10.0", true) === keyOf("10.00", true); // true
+ * keyOf(1) === keyOf("1"); // false
+ */
+export function keyOf(value: unknown, comparing: Comparing = false): string {
+  if (missing(value)) return "null";
+  if (Array.isArray(value)) return JSON.stringify(value.map((one) => keyOf(one, comparing)));
+  const { decimal, at } = comparable(value, comparing);
+  if (decimal !== undefined) return `decimal:${decimalText(shortest(decimal))}`;
+  if (at !== undefined) return `instant:${at}`;
+  if (typeof value === "object") return `object:${JSON.stringify(value)}`;
+  return `${typeof value}:${String(value)}`;
+}
+
+/** Two values that are there: two exact numbers as numbers, two dates as instants, or as they are. */
+function compared(mine: Comparable, theirs: Comparable): number {
+  if (mine.decimal !== undefined && theirs.decimal !== undefined)
+    return sideOf(mine.decimal, theirs.decimal);
+  if (mine.at !== undefined && theirs.at !== undefined) return mine.at - theirs.at;
+  const [left, right] = [mine.value as string, theirs.value as string];
+  return left < right ? -1 : Number(left > right);
 }
 
 /**
  * Where one value falls against another: negative, zero or positive.
  *
  * A missing value comes last here. A filter never reaches this with one — `NULL` compares to
- * nothing, and `matches` answers before asking — and a grouping orders an empty measure last.
+ * nothing, and `matches` answers before asking — and the groups of a level end with the empty one.
  * The rows of a page are ordered by {@link placeValues} instead, which puts `NULL` where the
  * engine's `ORDER BY` puts it. On a field the model marks `exact`, two decimals compare as
- * numbers: `"10.00"` comes after `"9.5"`.
+ * numbers: `"10.00"` comes after `"9.5"`. Two dates compare as the instants they name, and a
+ * text as it is written ({@link Comparing}).
  */
-export function compareValues(mine: unknown, theirs: unknown, exact = false): number {
-  if (missing(mine) && missing(theirs)) return 0;
-  if (missing(mine)) return 1;
-  if (missing(theirs)) return -1;
-  if (exact) {
-    const side = compareDecimals(mine, theirs);
-    if (side !== undefined) return side;
-  }
-  // Two writings of one instant (`…Z` and `…+00:00`) are the same moment. A group's range is
-  // opened by comparing them, and the text of the two forms does not sort as time does.
-  const mineAt = readInstant(mine);
-  const theirsAt = readInstant(theirs);
-  if (mineAt !== undefined && theirsAt !== undefined)
-    return mineAt.getTime() - theirsAt.getTime();
-  const left = ordered(mine, theirs);
-  const right = ordered(theirs, mine);
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
+export function compareValues(
+  mine: unknown,
+  theirs: unknown,
+  comparing: Comparing = false,
+): number {
+  if (missing(mine) || missing(theirs))
+    return Number(missing(mine)) - Number(missing(theirs));
+  return compared(comparable(mine, comparing), comparable(theirs, comparing));
 }
 
 /**
@@ -157,14 +152,51 @@ export function compareValues(mine: unknown, theirs: unknown, exact = false): nu
  * placeValues(null, "ana"); // -1 — NULL comes first ascending
  * placeValues("ana", "beto"); // -1 — any two values compare as `compareValues` says
  */
-export function placeValues(mine: unknown, theirs: unknown, exact = false): number {
-  if (missing(mine) && missing(theirs)) return 0;
-  if (missing(mine)) return -1;
-  if (missing(theirs)) return 1;
-  return compareValues(mine, theirs, exact);
+export function placeValues(
+  mine: unknown,
+  theirs: unknown,
+  comparing: Comparing = false,
+): number {
+  if (missing(mine) || missing(theirs))
+    return Number(missing(theirs)) - Number(missing(mine));
+  return compareValues(mine, theirs, comparing);
 }
 
-/** Whether a value is a list with nothing in it — the question an empty list asks. */
-export function emptyList(value: Value): boolean {
-  return Array.isArray(value) && value.length === 0;
+/** How {@link sortedBy} places the values. */
+export interface Placing {
+  /** How the model says the field compares ({@link comparingOf}). */
+  comparing?: Comparing;
+  descending?: boolean;
+
+  /** Where an item without a value goes ascending; descending, it is the other end. */
+  empty?: "first" | "last";
+}
+
+/**
+ * The items in the order of a value each one has. The ones that tie stay as they came, so sorting by
+ * the last key first and the first key last orders by them all.
+ *
+ * Each value is read once and not once per comparison: a date or a decimal travels as text, and
+ * reading it is most of the work.
+ *
+ * @example
+ * sortedBy(rows, (row) => row.amount, { comparing: true, descending: true });
+ */
+export function sortedBy<Item>(
+  items: readonly Item[],
+  valueOf: (item: Item) => unknown,
+  { comparing = false, descending = false, empty = "first" }: Placing = {},
+): Item[] {
+  const read = items.map((item) => ({ item, by: comparable(valueOf(item), comparing) }));
+  const emptySide = empty === "first" ? -1 : 1;
+  read.sort((mine, theirs) => {
+    const isEmpty = missing(mine.by.value);
+    const isOtherEmpty = missing(theirs.by.value);
+    const side =
+      isEmpty || isOtherEmpty
+        ? emptySide * (Number(isEmpty) - Number(isOtherEmpty))
+        : compared(mine.by, theirs.by);
+    return descending ? -side : side;
+  });
+  return read.map(({ item }) => item);
 }

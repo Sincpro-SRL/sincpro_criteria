@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import type { Grain } from "@sincpro/criteria";
 import { criteria, describeRows, measure } from "@sincpro/criteria";
 import {
   asSeries,
@@ -127,6 +128,40 @@ describe("numbers worked out from the ones that came back", () => {
     );
   });
 
+  it("adds up digit by digit, as the amounts of the server are", () => {
+    const paid = ["0.10", "0.20", "0.30"].map((total, at) => ({
+      field: "at",
+      value: `2026-0${at + 1}`,
+      count: 1,
+      measures: { total },
+      criteria: {},
+    }));
+    const shown = derive(paid, {
+      running: cumulative("total"),
+      share: percentOfTotal("total"),
+    });
+
+    assert.deepEqual(
+      shown.map((one) => one.measures?.running),
+      [0.1, 0.3, 0.6],
+      "never 0.30000000000000004",
+    );
+    assert.equal(shown[2]!.measures?.share, 0.5);
+  });
+
+  it("adds up amounts longer than a number holds, and is a number only at the end", () => {
+    const long = ["1000000000000000128", "-1000000000000000000"].map((total) => ({
+      field: "at",
+      value: total,
+      count: 1,
+      measures: { total },
+      criteria: {},
+    }));
+
+    const [, last] = derive(long, { running: cumulative("total") });
+    assert.equal(last!.measures?.running, 128);
+  });
+
   it("says how each period compares with the one before it", () => {
     const shown = derive(byMonth, { change: changeFromPrevious("total") });
 
@@ -232,6 +267,61 @@ describe("groups as the shape a chart takes", () => {
     );
   });
 
+  it("names every period of the range, whatever day it starts and ends on", () => {
+    const periods = (grain: Grain, from: string, to: string): unknown[] =>
+      fillGaps([], { grain, from, to }).map((one) => one.value);
+
+    assert.deepEqual(
+      periods("month", "2026-01-31", "2026-04-01"),
+      ["2026-01", "2026-02", "2026-03", "2026-04"],
+      "the 31st of January is followed by February",
+    );
+    assert.deepEqual(periods("quarter", "2025-12-31", "2026-07-01"), [
+      "2025-Q4",
+      "2026-Q1",
+      "2026-Q2",
+      "2026-Q3",
+    ]);
+    assert.deepEqual(periods("week", "2026-12-28", "2027-01-04"), ["2026-W53", "2027-W01"]);
+    assert.deepEqual(
+      periods("month", "0099-01-01", "0099-03-01"),
+      ["0099-01", "0099-02", "0099-03"],
+      "the year 99 is not 1999",
+    );
+  });
+
+  it("keeps every group that answered, the one with no date last", () => {
+    const dated: Sale[] = [
+      { ...rows[0]!, sale_id: "before", at: "2025-11-05T00:00:00.000Z" },
+      { ...rows[0]!, sale_id: "inside" },
+      { ...rows[0]!, sale_id: "undated", at: null as unknown as string },
+    ];
+    const level = answerGroups<Sale>(
+      dated,
+      criteria<Sale>().groupBy(["at", "month"]),
+      meta,
+    ).rows;
+
+    const filled = fillGaps(level, { grain: "month", from: "2026-01-01", to: "2026-02-01" });
+    assert.deepEqual(
+      filled.map((one) => [one.value, one.count, one.openable]),
+      [
+        ["2025-11", 1, undefined],
+        ["2026-01", 1, undefined],
+        ["2026-02", 0, false],
+        [null, 1, undefined],
+      ],
+      "three sales, and the chart shows the three",
+    );
+  });
+
+  it("refuses a range that is not one of dates", () => {
+    assert.throws(
+      () => fillGaps([], { grain: "month", from: "yesterday", to: "2026-02-01" }),
+      /a series covers a range of dates; got yesterday/,
+    );
+  });
+
   it("fills the gaps of a chart that then adds up correctly", () => {
     const filled = fillGaps(byMonth, {
       grain: "month",
@@ -266,6 +356,26 @@ describe("a pivot as a grid", () => {
     const north = grid.rows.find((one) => one.label === "north")!;
     const march = grid.columns.findIndex((one) => one.label === "2026-03");
     assert.equal(north.cells[march]!.count, 0, "north sold nothing in March");
+  });
+
+  it("tells its keys apart as they are written: two texts of one instant are two rows", () => {
+    const cell = (at: string, count: number) => ({ row: [at], column: [], count });
+    const cells = [cell("2026-01-10T00:00:00Z", 1), cell("2026-01-09T20:00:00-04:00", 2)];
+    const written = {
+      rows: cells.map(({ row }) => row),
+      columns: [[]],
+      cells,
+      row_margin: cells,
+    };
+
+    const grid = asTable(written);
+    assert.deepEqual(
+      grid.rows.map((row) => [row.cells[0]!.count, row.margin?.count]),
+      [
+        [1, 1],
+        [2, 2],
+      ],
+    );
   });
 
   it("carries the margins the engine folded, and the grand total", () => {

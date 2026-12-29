@@ -1,12 +1,15 @@
 import type { CriteriaFor } from "@sincpro/criteria/criteria/builder";
 import { plain } from "@sincpro/criteria/criteria/builder";
 import type { AnyRecord, Criteria } from "@sincpro/criteria/criteria/grammar";
+import type { Clock } from "@sincpro/criteria/engine/answer";
+import { answerPivot, foldGroups } from "@sincpro/criteria/engine/answer";
 import { DEFAULT_LIMIT } from "@sincpro/criteria/engine/paginate";
 import type { Axes } from "@sincpro/criteria/engine/pivot";
+import { describeRows } from "@sincpro/criteria/meta/describe";
+import type { Meta } from "@sincpro/criteria/meta/meta";
 import type { Bucket, Page, Pivot } from "@sincpro/criteria/page/page";
 import { Buckets, type BucketsOptions } from "@sincpro/criteria/reading/buckets";
 import { Reading, type ReadingOptions } from "@sincpro/criteria/reading/reading";
-import { fromRows } from "@sincpro/criteria/source/rows";
 import type { Source } from "@sincpro/criteria/source/source";
 
 /** How a resource treats what its source does not answer. */
@@ -28,6 +31,12 @@ export interface ResourceOptions {
    */
   localPageSize?: number;
   localCeiling?: number;
+
+  /**
+   * The clock of whoever asks, for what is grouped here: the zone a month is cut on, or
+   * everything a dynamic value reads. UTC without one; a source that groups has its own.
+   */
+  clock?: Clock;
 }
 
 /**
@@ -106,10 +115,23 @@ export function resource<T = AnyRecord>(
     ceiling: options.localCeiling ?? 10000,
   };
 
-  async function gathered(criteria: Criteria<T>, signal?: AbortSignal): Promise<T[]> {
+  /** Every row a criteria matches, and their model. They are asked for whole: a mask could leave
+   *  out the fields they are grouped by. */
+  async function gathered(
+    criteria: Criteria<T>,
+    signal?: AbortSignal,
+  ): Promise<{ rows: T[]; meta: Meta }> {
     const rows: T[] = [];
-    for await (const row of walk(source, criteria, gathering.pageSize, signal)) {
-      rows.push(row);
+    let meta: Meta | null = null;
+    const { selection, archived } = criteria;
+    const asked: Criteria<T> = {
+      ...(selection && { selection }),
+      ...(archived && { archived }),
+      count: "none",
+    };
+    for await (const page of pagesOf(source, asked, gathering.pageSize, signal)) {
+      meta ??= page.meta;
+      rows.push(...page.rows);
       if (rows.length > gathering.ceiling) {
         throw new Error(
           `this reading matches more than ${gathering.ceiling} rows, which is more than this ` +
@@ -118,7 +140,7 @@ export function resource<T = AnyRecord>(
         );
       }
     }
-    return rows;
+    return { rows, meta: meta ?? describeRows(rows) };
   }
 
   const resolved: Source<T> = {
@@ -129,8 +151,8 @@ export function resource<T = AnyRecord>(
         ? (criteria, signal) => source.group!(criteria, signal)
         : options.groupLocally
           ? async (criteria, signal) => {
-              const rows = await gathered(criteria, signal);
-              return fromRows<T>(rows).group!(criteria) as Page<Bucket<T>>;
+              const { rows, meta } = await gathered(criteria, signal);
+              return foldGroups(rows, criteria, meta, options.clock);
             }
           : undefined,
 
@@ -139,8 +161,11 @@ export function resource<T = AnyRecord>(
         ? (criteria, axes, signal) => source.pivot!(criteria, axes, signal)
         : options.groupLocally
           ? async (criteria, axes, signal) => {
-              const rows = await gathered(criteria, signal);
-              return fromRows<T>(rows).pivot!(criteria, axes) as Pivot;
+              const { rows, meta } = await gathered(criteria, signal);
+              // The rows match already, on the clock of the source: nothing is left to filter.
+              const crossed = { ...criteria };
+              delete crossed.selection;
+              return answerPivot(rows, crossed, axes, meta, options.clock);
             }
           : undefined,
 
@@ -162,7 +187,7 @@ export function resource<T = AnyRecord>(
       return resolved.pivot(plain(criteria), axes, signal);
     },
 
-    all: (criteria = {}, signal) => walk(resolved, plain(criteria), undefined, signal),
+    all: (criteria = {}, signal) => walk(resolved, plain(criteria), signal),
 
     read: (criteria = {}, options = {}) => new Reading<T>(resolved, criteria, options),
 
@@ -175,28 +200,42 @@ const cannotGroup =
   "`{ groupLocally: true }` and it will read every matching row and group them here.";
 
 /**
- * Every row a criteria matches, one page at a time.
+ * Every page of the rows a criteria matches. The walk stops when a page names no next one.
  *
- * The cursor is the loop's own business, which is the whole point: a caller writes
- * `for await (const row of ...)` and never holds a token. The walk stops when a page names no
- * next one.
+ * A grouping is not sent: with one, a page holds the first rows of every group, and here every row
+ * is wanted.
  */
-async function* walk<T>(
+async function* pagesOf<T>(
   source: Source<T>,
   criteria: Criteria<T>,
   pageSize: number | undefined,
   signal?: AbortSignal,
-): AsyncIterableIterator<T> {
+): AsyncIterableIterator<Page<T>> {
   const limit = pageSize ?? criteria.pagination?.limit ?? DEFAULT_LIMIT;
   let asked: Criteria<T> = { ...criteria, pagination: { ...criteria.pagination, limit } };
+  delete asked.grouping;
 
   for (;;) {
     const page: Page<T> = await source.read(asked, signal);
-    yield* page.rows;
+    yield page;
     if (page.cursor === null) return;
     asked = {
       ...asked,
       pagination: { limit, strategy: { token: page.cursor } },
     };
   }
+}
+
+/**
+ * Every row a criteria matches, one page at a time.
+ *
+ * The cursor is the loop's own business, which is the whole point: a caller writes
+ * `for await (const row of ...)` and never holds a token.
+ */
+async function* walk<T>(
+  source: Source<T>,
+  criteria: Criteria<T>,
+  signal?: AbortSignal,
+): AsyncIterableIterator<T> {
+  for await (const page of pagesOf(source, criteria, undefined, signal)) yield* page.rows;
 }

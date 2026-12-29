@@ -39,7 +39,10 @@ group at all, so the chart draws February next to April.
   rectangle with margins and the grand total. Nothing imports a chart library: ECharts, Recharts,
   Vega or a `<table>` take the result.
 - **Only the caller knows the range.** `fillGaps(buckets, { grain, from, to })` adds the empty
-  periods with a count of 0, because the server cannot know which months the screen meant.
+  periods with a count of 0, because the server cannot know which months the screen meant. When
+  the filter bounds the date at both ends, `fill: true` asks the server for the same.
+- **Totals are added digit by digit.** `cumulative` and `percentOfTotal` add amounts as the decimals
+  they are: `0.1` and `0.2` run to `0.3`.
 
 ```mermaid
 flowchart LR
@@ -139,6 +142,10 @@ range it asked about, so only the caller can put it back:
 ```ts
 fillGaps(byMonth, { grain: "month", from, to }); // the empty months, with count 0
 ```
+
+Both ends are included, whatever day of the month they are. Every group that answered stays, the ones
+outside the range and the one with no date (last) too. An empty month says `openable: false`: there
+is nothing in it to open.
 
 Nothing here imports a chart library: what comes out is plain data that ECharts, Recharts,
 Vega or a `<table>` all take.

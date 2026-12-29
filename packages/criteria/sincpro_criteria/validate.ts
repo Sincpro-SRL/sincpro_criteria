@@ -13,13 +13,16 @@ import type {
   Criteria,
   Expression,
   Grouping,
+  Level,
   Operator,
   Value,
 } from "@sincpro/criteria/criteria/grammar";
-import { GROUP_COUNT, MULTI_VALUED, readFieldPath } from "@sincpro/criteria/criteria/grammar";
+import { GROUP_COUNT, readFieldPath } from "@sincpro/criteria/criteria/grammar";
+import { emptyList, missing } from "@sincpro/criteria/engine/compare";
+import { readDecimal } from "@sincpro/criteria/engine/decimal";
+import { describeMeasures } from "@sincpro/criteria/engine/measure";
 import { isInstant } from "@sincpro/criteria/engine/temporal";
-import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
-import { isFilterable, isRelational } from "@sincpro/criteria/meta/meta";
+import type { FieldMeta, FieldType, Meta } from "@sincpro/criteria/meta/meta";
 import type { Dropped } from "@sincpro/criteria/page/page";
 
 /** Something the server will reject outright, with the reason it will give. */
@@ -28,8 +31,10 @@ export interface Refusal {
   reason:
     | "no_such_field"
     | "not_sortable"
+    | "not_groupable"
     | "unknown_total"
     | "reserved_total"
+    | "bad_total"
     | "bad_dynamic_value";
   message: string;
 }
@@ -52,6 +57,264 @@ export interface Validation<T = AnyRecord> {
   refused: Refusal[];
 }
 
+/** The words that say yes to a boolean, in any case. Any other word says no. */
+const TRUTHY: readonly unknown[] = ["1", "true", "yes", "on", "t"];
+
+/** The operators that compare a column with another column of the same row. */
+const SAME_ROW: readonly Operator[] = ["=", "!=", "<", "<=", ">", ">="];
+
+/** The operators that read a value as text, or as a list of texts. */
+const OF_TEXT: readonly Operator[] = ["like", "starts with", "contains", "not contains"];
+
+/** The types a grouping can cut to a month or to an hour: a text may write a date, and of a type
+ *  nobody mapped nothing is known. */
+const MAY_HOLD_A_DATE: readonly FieldType[] = ["date", "datetime", "text", "unknown"];
+
+/** The types whose value is made of others: a grouping has no one value to split by. */
+const HOLDS_SEVERAL: readonly FieldType[] = ["text[]", "translated", "embedded"];
+
+/** A number as its field holds it: a text read, a boolean as 1 or 0. */
+function readNumber(value: Value, field: FieldMeta): Value | undefined {
+  if (typeof value === "boolean") return Number(value);
+  if (typeof value === "number") return Number.isNaN(value) ? undefined : value;
+  if (typeof value !== "string" || readDecimal(value) === undefined) return undefined;
+  // A decimal keeps the text it travels as: through a number it could lose its last digits.
+  if (field.exact === true) return value.trim();
+  return field.type === "number" || /^\s*[+-]?\d+\s*$/.test(value)
+    ? Number(value)
+    : undefined;
+}
+
+/**
+ * One value read as its field holds it, or `undefined` when no field of that type could — by the
+ * rules a server reads it by, whoever wrote it: a person in a box, a URL, a JSON.
+ *
+ *     integer    "1000"          ->  1000
+ *     integer    "", "10.0"      ->  undefined   neither is a whole number
+ *     boolean    "yes"           ->  true
+ *     text       7               ->  "7"
+ *     datetime   "tomorrow"      ->  undefined
+ *
+ * A dynamic value is read when the filter runs, so there is no type to read it into yet.
+ */
+function readScalar(value: Value, field: FieldMeta): Value | undefined {
+  if (missing(value)) return undefined;
+  if (isDynamic(value)) return value;
+  switch (field.type) {
+    case "integer":
+    case "number":
+      return readNumber(value, field);
+    case "boolean":
+      if (typeof value === "string") return TRUTHY.includes(value.toLowerCase());
+      if (value === 0 || value === 1) return value === 1;
+      return typeof value === "boolean" ? value : undefined;
+    case "date":
+    case "datetime":
+      // Not `Date.parse`: it answers "utf-8" with a day in 2001. See `engine/temporal.ts`.
+      return isInstant(value) ? value : undefined;
+    case "uuid":
+      return readUuid(value);
+    case "text":
+    case "translated":
+      if (value instanceof Date) return value.toISOString();
+      if (typeof value === "number") return String(value);
+      return typeof value === "string" && !value.includes("\0") ? value : undefined;
+    default:
+      return value;
+  }
+}
+
+/** An identifier as it is stored, however it was copied: in capitals, in braces or with no dashes. */
+function readUuid(value: Value): Value | undefined {
+  if (typeof value !== "string") return undefined;
+  const digits = value.toLowerCase().replace(/urn:|uuid:|[{}-]/g, "");
+  if (!/^[0-9a-f]{32}$/.test(digits)) return undefined;
+  return digits.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
+/** Every member of a list read, or `undefined` when one of them is not a value of the field. */
+function readEach(members: readonly Value[], field: FieldMeta): Value[] | undefined {
+  const read = members.map((one) => readScalar(one, field));
+  return read.every((one) => one !== undefined) ? read : undefined;
+}
+
+/**
+ * The condition's value in the type its column compares against, or `undefined` when it will
+ * not read. A dynamic one goes as it is: what it holds is read when the filter runs.
+ *
+ * 1. `is null` is the exception: its value is the question asked, not the field's type.
+ * 2. Compared with nothing, `=` asks for the records without a value and `!=` for the ones with
+ *    one: the question is kept as it is.
+ * 3. `between` reads both of its two bounds.
+ * 4. `in` and `not in` read every member; one value alone is a list of one, and nothing is no
+ *    member — a list of only nothing keeps it, because `not in [null]` asks who has a value.
+ * 5. A list of texts: `=` and `!=` ask about the whole list, `contains` about one member.
+ * Final: any other value is read as the field's type.
+ */
+function readValueOf(condition: Condition, field: FieldMeta): Value | undefined {
+  const { operator, value } = condition;
+  if (isDynamic(value)) return value;
+  if (operator === "is null") {
+    if (typeof value === "string") return TRUTHY.includes(value.toLowerCase());
+    return !emptyList(value) && Boolean(value);
+  }
+  if (missing(value) && (operator === "=" || operator === "!=")) return null;
+  if (operator === "between") {
+    return Array.isArray(value) && value.length === 2 ? readEach(value, field) : undefined;
+  }
+  if (operator === "in" || operator === "not in") {
+    const listed = Array.isArray(value) ? value : [value];
+    const members = listed.filter((one) => !missing(one));
+    return members.length === 0 ? listed : readEach(members, field);
+  }
+  if (field.type !== "text[]") return readScalar(value, field);
+  const member: FieldMeta = { ...field, type: "text" };
+  if (operator !== "=" && operator !== "!=") return readScalar(value, member);
+  return Array.isArray(value) ? readEach(value, member) : undefined;
+}
+
+/** One condition, kept and read — or the reason it cannot be, and the field it is about. */
+function keep(
+  condition: Condition,
+  meta: Meta,
+): { condition: Condition } | { reason: Dropped["reason"]; field?: string } {
+  const field = meta.fields[condition.field];
+  if (field === undefined) return { reason: "unknown_field" };
+  if (!field.ops.includes(condition.operator)) return { reason: "unsupported_operator" };
+
+  // A column against another needs the other to exist, to be of the same type, and an operator
+  // that compares; it is not read as a value, because it is the row's own.
+  if (isDynamic(condition.value) && condition.value.$ === "field") {
+    const other = meta.fields[condition.value.name];
+    if (other === undefined) return { reason: "unknown_field", field: condition.value.name };
+    if (!SAME_ROW.includes(condition.operator) || other.type !== field.type) {
+      return { reason: "bad_value" };
+    }
+    return { condition };
+  }
+
+  const read = readValueOf(condition, field);
+  if (read === undefined) return { reason: "bad_value" };
+  return { condition: { ...condition, value: read } };
+}
+
+/** A filter that crosses a relation. */
+type Crossing = Extract<Expression, { through: string }>;
+
+/**
+ * The tree with each condition and each crossing as they are read, collapsing around the ones left
+ * out.
+ *
+ * A connective that loses all of its parts disappears rather than becoming empty — an empty
+ * `all` matches everything and an empty `any` matches nothing, and neither was asked for.
+ * Removing the node hands the decision to its parent.
+ */
+function mapped(
+  expression: Expression,
+  read: (condition: Condition) => Condition | undefined,
+  cross: (crossing: Crossing) => Crossing | undefined,
+): Expression | undefined {
+  const inside = (part: Expression): Expression | undefined => mapped(part, read, cross);
+  if (isCondition(expression)) return read(expression);
+  if ("through" in expression) return cross(expression);
+  if (isAll(expression) || isAny(expression)) {
+    const parts = (isAll(expression) ? expression.all : expression.any)
+      .map(inside)
+      .filter((part): part is Expression => part !== undefined);
+    if (parts.length <= 1) return parts[0];
+    return isAll(expression) ? { all: parts } : { any: parts };
+  }
+  const inner = inside(expression.negate);
+  return inner === undefined ? undefined : { negate: inner };
+}
+
+/** The part of a filter the model can answer, what it cannot noted in `dropped`. */
+function accepted(
+  expression: Expression,
+  meta: Meta,
+  dropped: Dropped[],
+): Expression | undefined {
+  const read = (condition: Condition): Condition | undefined => {
+    const kept = keep(condition, meta);
+    if ("condition" in kept) return kept.condition;
+    dropped.push({ field: kept.field ?? condition.field, reason: kept.reason });
+    return undefined;
+  };
+  // A relation that is not there, or that no filter may cross, drops the whole crossing; its
+  // selection is checked against what it points at when the definition holds it — the server
+  // checks it either way — each loss named by its path (`lines.qty`).
+  const cross = (crossing: Crossing): Crossing | undefined => {
+    const relation = meta.fields[crossing.through];
+    if (relation?.navigable !== true) {
+      const reason = relation === undefined ? "unknown_field" : "not_navigable";
+      dropped.push({ field: crossing.through, reason });
+      return undefined;
+    }
+    if (relation.definition == null) return crossing;
+    const losses: Dropped[] = [];
+    const selection = accepted(crossing.selection, relation.definition, losses);
+    for (const one of losses) {
+      dropped.push({ ...one, field: `${crossing.through}.${one.field}` });
+    }
+    return selection && { through: crossing.through, selection };
+  };
+  return mapped(expression, read, cross);
+}
+
+/**
+ * Why a level cannot split a model's rows, or `undefined` when it can: a field that is not there, a
+ * relation to many, a value made of others, or a unit of time asked of a field that holds no date.
+ *
+ * Refused rather than dropped: without the level, the groups would be others than the ones asked. A
+ * path is the database's to follow, so it is kept as it is.
+ */
+function refusedLevel(level: Level, meta: Meta): Refusal | undefined {
+  // An empty step is a path written wrong, and it says so.
+  readFieldPath(level.field);
+  if (level.field.includes(".")) return undefined;
+  const refused = (reason: Refusal["reason"], message: string): Refusal => ({
+    field: level.field,
+    reason,
+    message,
+  });
+
+  const field = meta.fields[level.field];
+  if (field === undefined) {
+    return refused("no_such_field", `'${level.field}': no such field on ${meta.aggregate}`);
+  }
+  if (HOLDS_SEVERAL.includes(field.type)) {
+    return refused(
+      "not_groupable",
+      `cannot group by '${level.field}': a list, a translation or an embedded value is not one ` +
+        "value to split by",
+    );
+  }
+  if (field.many === true || field.type === "one2many" || field.type === "many2many") {
+    return refused(
+      "not_groupable",
+      `${meta.aggregate}.${level.field} is a to-many relation: grouping across it would put a ` +
+        "record in as many groups as it holds, and fold its measures once per related record — " +
+        "group the related records instead",
+    );
+  }
+  const cut = level.grain ?? level.part;
+  if (cut == null || MAY_HOLD_A_DATE.includes(field.type)) return undefined;
+  return refused(
+    "not_groupable",
+    `'${level.field}' holds a value of type ${field.type}, no date: it cannot be cut to its ${cut}`,
+  );
+}
+
+/** The names a filter over the groups reads, which must be measures of the grouping, or `count`. */
+function namesIn(expression: Expression | undefined): string[] {
+  if (expression === undefined) return [];
+  if (isCondition(expression)) return [expression.field];
+  if (isAll(expression)) return expression.all.flatMap(namesIn);
+  if (isAny(expression)) return expression.any.flatMap(namesIn);
+  if ("through" in expression) return [expression.through];
+  return namesIn(expression.negate);
+}
+
 /**
  * What a grouping's `where_measures` and `order` name that no group answers — refused with the
  * framework's own words, and refused rather than dropped: a filter or an order that vanished
@@ -60,8 +323,7 @@ export interface Validation<T = AnyRecord> {
  * Context: the names are the measures plus `count`, and for an order a level too; `count` is
  * never a measure's name, because every group already answers it.
  */
-function refusedNames(grouping: Grouping | undefined): Refusal[] {
-  if (grouping === undefined) return [];
+function refusedNames(grouping: Grouping): Refusal[] {
   const refused: Refusal[] = [];
   const measures = Object.keys(grouping.measures ?? {});
   if (measures.includes(GROUP_COUNT)) {
@@ -97,6 +359,36 @@ function refusedNames(grouping: Grouping | undefined): Refusal[] {
 }
 
 /**
+ * The filter over the groups with each value read as what its measure answers: `"10"` is ten
+ * against a count. A value no measure could be is noted in `refused`, as the server refuses it.
+ */
+function readTotals(
+  grouping: Grouping,
+  meta: Meta,
+  refused: Refusal[],
+): Expression | undefined {
+  const answered = describeMeasures(grouping, meta);
+  const read = (asked: Condition): Condition => {
+    const { field, operator, value } = asked;
+    const measure = answered.fields[field];
+    if (measure === undefined || (isDynamic(value) && value.$ === "field")) return asked;
+    const takesIt = !OF_TEXT.includes(operator) || measure.ops.includes(operator);
+    const compared = takesIt ? readValueOf(asked, measure) : undefined;
+    if (compared !== undefined) return { ...asked, value: compared };
+    const written = typeof value === "string" ? `'${value}'` : JSON.stringify(value);
+    refused.push({
+      field,
+      reason: "bad_total",
+      message: `a group answers '${field}' as ${measure.type}; it cannot be ${operator} ${written}`,
+    });
+    return asked;
+  };
+  return (
+    grouping.where_measures && mapped(grouping.where_measures, read, (crossing) => crossing)
+  );
+}
+
+/**
  * Checks a criteria against a model definition.
  *
  * @param written - the criteria, as an object or a builder
@@ -113,9 +405,9 @@ export function validate<T = AnyRecord>(written: CriteriaLike<T>, meta: Meta): V
   const checked: Criteria<T> = { ...criteria };
 
   if (criteria.selection !== undefined) {
-    const pruned = prune(criteria.selection as Expression, meta, dropped);
-    if (pruned === undefined) delete checked.selection;
-    else checked.selection = pruned as Expression<T>;
+    const answerable = accepted(criteria.selection as Expression, meta, dropped);
+    if (answerable === undefined) delete checked.selection;
+    else checked.selection = answerable as Expression<T>;
   }
 
   for (const leaf of conditionsOf(criteria.selection as Expression | undefined)) {
@@ -160,13 +452,9 @@ export function validate<T = AnyRecord>(written: CriteriaLike<T>, meta: Meta): V
         dropped.push({ field: name, reason: "unknown_field" });
         continue;
       }
-      if (isRelational(field) && field.definition == null) {
+      if (field.definition == null) {
         // The definition of the other side is not here, so its node cannot be checked any
         // further. The server decides whether the relation is expandable at all.
-        kept[name] = node;
-        continue;
-      }
-      if (field.definition === undefined || field.definition === null) {
         kept[name] = node;
         continue;
       }
@@ -182,200 +470,18 @@ export function validate<T = AnyRecord>(written: CriteriaLike<T>, meta: Meta): V
     checked.specification = kept as Criteria<T>["specification"];
   }
 
-  const levels = criteria.grouping?.group_by;
-  if (levels !== undefined) {
-    // A level that is dropped has to leave the criteria too, or `criteria` would not be what
-    // its own name promises: the reading the engine is going to answer.
-    const kept = levels.filter((level) => {
-      // An empty step is not a field the server dropped; it is a path written wrong.
-      readFieldPath(level.field);
-      // A path is answered by the database. Dropping it here would hide a grouping the
-      // server accepts, and a memory store refuses it by name once it is asked.
-      if (level.field.includes(".")) return true;
-      const field = meta.fields[level.field];
-      if (field === undefined) {
-        dropped.push({ field: level.field, reason: "unknown_field" });
-        return false;
-      }
-      // A to-many is never a level. A to-one is: the group's value is the other record's key.
-      if (field.many === true || field.type === "one2many" || field.type === "many2many") {
-        dropped.push({ field: level.field, reason: "unsupported_operator" });
-        return false;
-      }
-      if (isRelational(field)) return true;
-      if (!isFilterable(field)) {
-        dropped.push({ field: level.field, reason: "unsupported_operator" });
-        return false;
-      }
-      return true;
-    });
-    checked.grouping = { ...criteria.grouping, group_by: kept };
+  if (criteria.grouping !== undefined) {
+    const grouping = criteria.grouping as Grouping;
+    for (const level of grouping.group_by ?? []) {
+      const loss = refusedLevel(level, meta);
+      if (loss !== undefined) refused.push(loss);
+    }
+    refused.push(...refusedNames(grouping));
+    const totals = readTotals(grouping, meta, refused);
+    if (totals !== undefined) {
+      checked.grouping = { ...grouping, where_measures: totals } as Criteria<T>["grouping"];
+    }
   }
-
-  refused.push(...refusedNames(criteria.grouping as Grouping | undefined));
 
   return { criteria: checked, dropped, refused };
-}
-
-/**
- * The tree with every unusable leaf removed, collapsing whatever is left empty.
- *
- * A connective that loses all of its parts disappears rather than becoming empty — an empty
- * `all` matches everything and an empty `any` matches nothing, and neither was asked for.
- * Removing the node hands the decision to its parent.
- */
-function prune(
-  expression: Expression,
-  meta: Meta,
-  dropped: Dropped[],
-): Expression | undefined {
-  if (isCondition(expression)) {
-    const kept = keep(expression, meta);
-    if ("reason" in kept) {
-      dropped.push({ field: kept.field ?? expression.field, reason: kept.reason });
-      return undefined;
-    }
-    return kept.condition;
-  }
-  if (isAll(expression)) {
-    const parts = expression.all
-      .map((part) => prune(part, meta, dropped))
-      .filter((part): part is Expression => part !== undefined);
-    return parts.length > 1 ? { all: parts } : parts[0];
-  }
-  if (isAny(expression)) {
-    const parts = expression.any
-      .map((part) => prune(part, meta, dropped))
-      .filter((part): part is Expression => part !== undefined);
-    return parts.length > 1 ? { any: parts } : parts[0];
-  }
-  if ("through" in expression) {
-    // A relation that is not there, or that no filter may cross, drops the whole crossing;
-    // its selection is checked against what it points at when the definition holds it — the
-    // server checks it either way — each loss named by its path (`lines.qty`).
-    const relation = meta.fields[expression.through];
-    if (relation === undefined || relation.navigable !== true) {
-      dropped.push({
-        field: expression.through,
-        reason: relation === undefined ? "unknown_field" : "not_navigable",
-      });
-      return undefined;
-    }
-    if (relation.definition === undefined || relation.definition === null) return expression;
-    const losses: Dropped[] = [];
-    const inner = prune(expression.selection, relation.definition, losses);
-    for (const one of losses) {
-      dropped.push({ ...one, field: `${expression.through}.${one.field}` });
-    }
-    return inner === undefined
-      ? undefined
-      : { through: expression.through, selection: inner };
-  }
-  const inner = prune(expression.negate, meta, dropped);
-  return inner === undefined ? undefined : { negate: inner };
-}
-
-/** The operators that compare a column with another column of the same row. */
-const SAME_ROW: readonly Operator[] = ["=", "!=", "<", "<=", ">", ">="];
-
-/** One condition, kept and read — or the reason it cannot be, and the field it is about. */
-function keep(
-  condition: Condition,
-  meta: Meta,
-): { condition: Condition } | { reason: Dropped["reason"]; field?: string } {
-  const field = meta.fields[condition.field];
-  if (field === undefined) return { reason: "unknown_field" };
-  if (!field.ops.includes(condition.operator)) return { reason: "unsupported_operator" };
-
-  // A column against another needs the other to exist, to be of the same type, and an operator
-  // that compares; it is not read as a value, because it is the row's own.
-  if (isDynamic(condition.value) && condition.value.$ === "field") {
-    const other = meta.fields[condition.value.name];
-    if (other === undefined) return { reason: "unknown_field", field: condition.value.name };
-    if (!SAME_ROW.includes(condition.operator) || other.type !== field.type) {
-      return { reason: "bad_value" };
-    }
-    return { condition };
-  }
-
-  // A value the server reads when the filter runs has no type to read it into yet, and a
-  // period is a range, which `between` does not take as a pair of bounds.
-  if (isDynamic(condition.value)) return { condition };
-
-  const read = readIntoType(field, condition.operator, condition.value);
-  if (read === undefined) return { reason: "bad_value" };
-  return { condition: { ...condition, value: read } };
-}
-
-/**
- * The condition's value in the type its column compares against, or `undefined` when it will
- * not read.
- *
- * `is null` is the exception: its value is the question being asked, not the field's type. A
- * multi-valued operator reads every member, and `contains` asks about one member of a list,
- * so its value is a member's type.
- */
-function readIntoType(field: FieldMeta, operator: Operator, value: Value): Value | undefined {
-  if (operator === "is null") return readBoolean(value);
-
-  if (operator === "between") {
-    if (!Array.isArray(value) || value.length !== 2) return undefined;
-    const bounds = value.map((one) => readScalar(field, one));
-    return bounds.some((one) => one === undefined) ? undefined : (bounds as Value);
-  }
-
-  if (MULTI_VALUED.includes(operator)) {
-    const members = Array.isArray(value) ? value : [value];
-    const read = members.map((one) => readScalar(field, one));
-    return read.some((one) => one === undefined) ? undefined : (read as Value);
-  }
-
-  return readScalar(field, value);
-}
-
-function readBoolean(value: Value): Value | undefined {
-  if (typeof value === "boolean") return value;
-  if (typeof value !== "string") return undefined;
-  return ["1", "true", "yes", "on", "t"].includes(value.toLowerCase());
-}
-
-/**
- * One value read into the field's type. Anything that is not a string is already read and
- * comes back untouched — which is how a `Date` survives.
- */
-function readScalar(field: FieldMeta, value: Value): Value | undefined {
-  if (typeof value !== "string") return value;
-  switch (field.type) {
-    case "integer": {
-      // Blank first: `Number("")` is 0 and `Number(" ")` is 0, so an empty box in a filter
-      // form would silently become "greater than zero" instead of being dropped.
-      if (value.trim().length === 0) return undefined;
-      const read = Number(value);
-      return Number.isInteger(read) ? read : undefined;
-    }
-    case "number": {
-      if (value.trim().length === 0) return undefined;
-      const read = Number(value);
-      return Number.isFinite(read) ? read : undefined;
-    }
-    case "boolean":
-      return readBoolean(value);
-    case "date":
-    case "datetime":
-      // Not `Date.parse`: it answers "utf-8" with a day in 2001, so a date field would accept
-      // any text at all. See `engine/temporal.ts`.
-      return isInstant(value) ? value : undefined;
-    default:
-      return value;
-  }
-}
-
-/** The names a `having` filter reads, which must be totals of the grouping, or `count`. */
-function namesIn(expression: Expression | undefined): string[] {
-  if (expression === undefined) return [];
-  if (isCondition(expression)) return [expression.field];
-  if (isAll(expression)) return expression.all.flatMap(namesIn);
-  if (isAny(expression)) return expression.any.flatMap(namesIn);
-  if ("through" in expression) return [expression.through];
-  return namesIn(expression.negate);
 }

@@ -23,8 +23,19 @@
   that bucket answers zero rows and a `dropped` saying `bad_value`.
 - **Cause:** the bucket is labelled `"2026-01"` while the rows hold instants, so opening it on
   `registered_at = "2026-01"` matches nothing — and the label does not even read as a date.
-- **Fix:** a grained level opens on a RANGE (`>= 2026-01-01 and < 2026-02-01`), read off the
-  raw value while it is still an instant, not off the label. See `engine/group.ts`.
+- **Fix:** a grained level opens on a RANGE (`>= 2026-01-01 and < 2026-02-01`): `rangeNamed` in
+  `engine/grain.ts` reads it from the label, on the same clock that cut it. A text that writes a
+  date opens on what it `starts with`. The groups of `tests/criteria-answers.json` are opened one
+  by one, and each must bring the records it counts.
+
+## A total that is wrong until the record is saved
+
+- **Symptom:** a form computes `total = sum(lines.amount) - discount` here, and changing only the
+  discount shows `-2.00`.
+- **Cause:** the record in hand does not hold its lines, or holds the first page of many, and a sum
+  over nothing is 0.
+- **Fix:** `valueOf` answers `undefined` when the record does not say, and `null` when a field it
+  reads is empty. `undefined` is «ask the server», never a value to show.
 
 ## One filter that will not compile, or a typo that does
 

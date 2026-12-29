@@ -1,3 +1,4 @@
+import { keyOf } from "@sincpro/criteria/engine/compare";
 import type { Pivot, PivotCell } from "@sincpro/criteria/page/page";
 
 /** One row of the grid: its key, the cells across, and the margin that closes it. */
@@ -38,11 +39,12 @@ export interface TableOptions {
  * grid.total?.count; // the grand total, folded by the engine and not added up here
  */
 export function asTable(pivot: Pivot, options: TableOptions = {}): Table {
+  // A cell is told by its keys as they are written, which `rows` and `columns` write alike.
   const held = new Map<string, PivotCell>();
-  for (const cell of pivot.cells) held.set(keyOf([...cell.row, ...cell.column]), cell);
+  for (const cell of pivot.cells) held.set(keyOf([cell.row, cell.column], "text"), cell);
 
   const marginOf = new Map<string, PivotCell>();
-  for (const cell of pivot.row_margin ?? []) marginOf.set(keyOf(cell.row), cell);
+  for (const cell of pivot.row_margin ?? []) marginOf.set(keyOf(cell.row, "text"), cell);
 
   return {
     columns: pivot.columns.map((key) => ({ key, label: labelOf(key, options.empty) })),
@@ -51,23 +53,13 @@ export function asTable(pivot: Pivot, options: TableOptions = {}): Table {
       label: labelOf(row, options.empty),
       cells: pivot.columns.map(
         (column) =>
-          held.get(keyOf([...row, ...column])) ?? { row, column, count: 0, measures: {} },
+          held.get(keyOf([row, column], "text")) ?? { row, column, count: 0, measures: {} },
       ),
-      margin: marginOf.get(keyOf(row)),
+      margin: marginOf.get(keyOf(row, "text")),
     })),
     footer: (pivot.column_margin ?? []).slice(),
     total: pivot.total,
   };
-}
-
-function keyOf(key: readonly unknown[]): string {
-  return JSON.stringify(
-    key.map((one) => {
-      if (one === null || one === undefined) return ["null"];
-      if (one instanceof Date) return ["datetime", one.toISOString()];
-      return [typeof one, String(one)];
-    }),
-  );
 }
 
 function labelOf(key: readonly unknown[], empty = "—"): string {

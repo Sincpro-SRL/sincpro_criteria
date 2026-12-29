@@ -262,6 +262,9 @@ Arguments are ANDed. Structure is three functions under one name — `selection.
 `any` with no parts matches nothing and an `all` with no parts matches everything**, so a row
 of chips that are all switched off has to disappear rather than turn into its opposite.
 
+A criteria that carries one all the same is read without it: an `any` or an `all` of nothing is no
+filter.
+
 The operators are the symbols the model definition publishes in `ops`, so what a filter widget
 reads and what you write are the same vocabulary — there is no table translating `gt` to `>`
 anywhere.
@@ -291,6 +294,31 @@ records in hand. A relation the definition does not mark `navigable` is dropped
 **The triple never travels.** It is read into `{field, operator, value}` before it leaves, so
 the wire and a saved reading keep saying the same thing. `q.value` is
 that plain object; it goes in a URL, a POST body or a queue message unchanged.
+
+<a id="how-a-value-is-read"></a>
+
+### How a value is read
+
+A value is read by the type of its field, so a filter asks the same whoever wrote it: a program with
+its numbers and dates, a URL that holds only text, or a form that sends an empty box as `null`.
+
+| Written                                           | Asks                                                                  |
+| ------------------------------------------------- | --------------------------------------------------------------------- |
+| `["amount", ">", "9.5"]`, a decimal               | a number, digit by digit: `"10.00"` is more, and equal to `"10.0"`    |
+| `["row_count", ">", "7"]`                         | the number 7                                                          |
+| `["sent_at", ">=", "2026-03-07"]`, a date-time    | since the midnight of that day, on the clock of whoever asks          |
+| `["sent_at", ">", "2026-03-07T12:00:00"]`         | noon in UTC, when no zone is written                                  |
+| `["due", "=", "2026-03-07T02:00:00Z"]`, a day     | the day it was then, on the clock of whoever asks                     |
+| `["note", "=", null]` · `["note", "!=", null]`    | the records without a note · the ones with one                        |
+| `["floor", "not in", [null, 1]]`                  | the floors that are not 1: `null` is no member of a list              |
+| `["floor", "in", []]` · `["floor", "not in", []]` | nobody · everybody                                                    |
+| `["row_count", "=", "seven"]`                     | nothing a number can be: dropped (`bad_value`), and the page tells it |
+
+**Whoever asks has a clock**: the `timezone` of the server's context, or the `clock` that
+[`fromRows`](sources.md) is given; UTC without one. A day over a date-time is its midnight there,
+alone or in a `between`, written or [dynamic](dynamic-values.md). A day over a day is that day
+everywhere, and a moment over a day is the day it writes when nobody said a clock. A text is compared
+as it is written, even when it writes a date.
 
 ### Archived records: «Active / Archived / All»
 

@@ -75,17 +75,22 @@ export function wallOf(at: Date, timeZone: string): Wall {
   };
 }
 
+/**
+ * The midnight a day starts at in UTC, its month from 0 as a `Date` counts them; a day or a month
+ * past the end runs over into the next, and day 0 is the last one of the month before.
+ *
+ * `Date.UTC` reads the year 99 as 1999: here a year is the one it says.
+ */
+export function midnightOf(year: number, month: number, day = 1): Date {
+  const at = new Date(0);
+  at.setUTCFullYear(year, month, day);
+  return at;
+}
+
 /** The UTC milliseconds of a wall clock read as if it were UTC — the guess an offset corrects. */
 export function asUtcMs(wall: Wall): number {
-  return Date.UTC(
-    wall.year,
-    wall.month - 1,
-    wall.day,
-    wall.hour,
-    wall.minute,
-    wall.second,
-    wall.ms,
-  );
+  const day = midnightOf(wall.year, wall.month - 1, wall.day);
+  return day.setUTCHours(wall.hour, wall.minute, wall.second, wall.ms);
 }
 
 /**

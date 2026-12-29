@@ -158,7 +158,8 @@ word, each word in some field the template searches — `factura 2026` finds the
 `factura` in one field and `2026` in another, and a code such as `T-1` stays one word.
 
 When the rows came from somewhere that says nothing about them, `describeRows(rows)` reads a
-definition off the rows themselves.
+definition off the rows themselves: a column of `"2026-03-07"` holds days, one with a time holds
+instants.
 
 ### What the engine would answer, checked before sending
 
@@ -170,9 +171,11 @@ const { criteria: checked, dropped, refused } = validate(q, meta);
   operator a type does not take, a value that will not read. A dropped filter always _widens_
   the result, so saying it out loud is enough — and a shared link outlives the schema it was
   written against.
-- **refused** — the whole request would fail: ordering by a field that has no order to page by
-  (a list, a translation, a relation). A menu can grey the entry out instead of finding out
-  later. A nullable column is not refused: `NULL` comes first ascending and last descending,
+- **refused** — the whole request would fail, for an answer without that part would be another
+  question's: ordering by a field that has no order to page by (a list, a translation, a
+  relation), grouping by a value that is several or by a month cut out of a number, a name no
+  group answers. Each carries a `reason` and the server's own `message`. A menu can grey the
+  entry out instead of finding out later. A nullable column is not refused: `NULL` comes first ascending and last descending,
   where the server's `ORDER BY` puts it, so a cursor minted on either side reads on the other.
 
 ### Reading it out loud

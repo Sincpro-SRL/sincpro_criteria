@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 
 import {
+  type AnyRecord,
+  type Criteria,
   criteria,
+  dynamic,
+  encodeBase64Url,
+  type Expression,
+  type FieldMeta,
   GROUP_COUNT,
   InvalidCriteria,
   matching,
@@ -20,6 +26,7 @@ import {
   orderingFor,
   partOf,
   pivotOf,
+  rangeNamed,
   rangeOf,
   readCursor,
   sortRows,
@@ -285,6 +292,230 @@ describe("what each record brings", () => {
   });
 });
 
+describe("a text that writes a date", () => {
+  const twice = ["2026-01-10T00:00:00Z", "2026-01-09T20:00:00-04:00"];
+  const named = twice.map((name, at) => ({ ...rows[0]!, dataset_id: `n${at}`, name }));
+
+  it("is the text it is, whatever instant it writes", () => {
+    const [first] = twice;
+    const asked = criteria<Dataset>().selection(["name", "=", first!]);
+    assert.deepEqual(ids(answer(named, asked, datasetMeta)), ["n0"]);
+    assert.deepEqual(ids(answer(named, criteria<Dataset>().order("name"), datasetMeta)), [
+      "n1",
+      "n0",
+    ]);
+  });
+
+  it("is a group of its own, and one more of the different ones", () => {
+    const { rows: groups } = answerGroups(
+      named,
+      criteria<Dataset>().groupBy("name"),
+      datasetMeta,
+    );
+    assert.deepEqual(
+      groups.map((one) => [one.value, one.count]),
+      [
+        [twice[1], 1],
+        [twice[0], 1],
+      ],
+    );
+    const [all] = answerGroups(
+      named,
+      criteria<Dataset>()
+        .groupBy("encoding")
+        .measures({ names: { function: "count_distinct", field: "name" } }),
+      datasetMeta,
+    ).rows;
+    assert.equal(all!.measures?.names, 2);
+  });
+
+  it("is a member of a list as it is written", () => {
+    const tagged = [{ ...rows[0]!, tags: [twice[0]!] }];
+    const holding = (value: string) =>
+      answer(tagged, criteria<Dataset>().selection(["tags", "contains", value]), datasetMeta);
+    assert.equal(holding(twice[0]!).rows.length, 1);
+    assert.equal(holding(twice[1]!).rows.length, 0);
+  });
+});
+
+describe("a relation the specification names", () => {
+  const product: Meta = {
+    aggregate: "Product",
+    identity: "id",
+    default_order: "-id",
+    display: "name",
+    fields: { id: datasetMeta.fields["name"]!, name: datasetMeta.fields["name"]! },
+  };
+  const line: Meta = {
+    aggregate: "Line",
+    identity: "id",
+    default_order: "-id",
+    fields: {
+      id: datasetMeta.fields["name"]!,
+      quantity: datasetMeta.fields["row_count"]!,
+      product: { ...datasetMeta.fields["name"]!, type: "many2one", definition: product },
+    },
+  };
+  const order: Meta = {
+    aggregate: "Order",
+    identity: "id",
+    default_order: "-id",
+    fields: {
+      id: datasetMeta.fields["name"]!,
+      lines: {
+        ...datasetMeta.fields["name"]!,
+        type: "one2many",
+        many: true,
+        definition: line,
+      },
+    },
+  };
+  const lines = [
+    { id: "l1", quantity: 1, product: { id: "p1", name: "Desk", price: "50.00" } },
+    { id: "l2", quantity: 3, product: { id: "p2", name: "Lamp", price: "5.00" } },
+    { id: "l3", quantity: 2, product: null },
+  ];
+  const page = { items: lines, count: { value: 3, exact: true }, cursor: null };
+  type Held = Omit<typeof page, "cursor"> & { cursor: string | null };
+  const linesOf = (held: unknown, node: Criteria): unknown =>
+    answer([{ id: "o1", lines: held }], { specification: { lines: node } }, order).rows[0]!
+      .lines;
+
+  it("comes as the page it travels as, each record cut to what its node brings", () => {
+    assert.deepEqual(linesOf(page, { specification: { quantity: {} } }), {
+      items: [
+        { id: "l3", quantity: 2 },
+        { id: "l2", quantity: 3 },
+        { id: "l1", quantity: 1 },
+      ],
+      count: { value: 3, exact: true },
+      cursor: null,
+    });
+  });
+
+  it("is filtered, ordered and paged by its node, and says where it goes on", () => {
+    const largest: Criteria = {
+      selection: { field: "quantity", operator: ">", value: 1 },
+      order: [{ field: "quantity", descending: true }],
+      pagination: { limit: 1 },
+      specification: { quantity: {} },
+    };
+    const answered = linesOf(page, largest) as Held;
+    assert.deepEqual(answered.items, [{ id: "l2", quantity: 3 }]);
+    assert.deepEqual(answered.count, { value: 2, exact: true });
+
+    const next = {
+      ...largest,
+      pagination: { limit: 1, strategy: { token: answered.cursor } },
+    };
+    assert.deepEqual(answer(lines, next, line).rows, [{ id: "l3", quantity: 2 }]);
+  });
+
+  it("brings forty records when its node asks for no page, and tells how many there are", () => {
+    const many = Array.from({ length: 45 }, (_, at) => ({ id: `l${at}`, quantity: at }));
+    const held = { items: many, count: { value: 45, exact: true }, cursor: null };
+    const answered = linesOf(held, {}) as Held;
+    assert.equal(answered.items.length, 40);
+    assert.deepEqual(answered.count, { value: 45, exact: true });
+    assert.notEqual(answered.cursor, null);
+    assert.equal((linesOf(many, {}) as unknown[]).length, 45, "a list is whole");
+  });
+
+  it("is cut in turn: the relation of a relation, by the node inside its node", () => {
+    const named: Criteria = {
+      order: [{ field: "id" }],
+      specification: { product: { specification: {} } },
+    };
+    assert.deepEqual(linesOf(lines, named), [
+      { id: "l1", product: { id: "p1", name: "Desk" } },
+      { id: "l2", product: { id: "p2", name: "Lamp" } },
+      { id: "l3", product: null },
+    ]);
+  });
+
+  it("is nothing when it is one record and the filter of its node leaves it out", () => {
+    const lamps: Criteria = { selection: { field: "name", operator: "=", value: "Lamp" } };
+    const named = { order: [{ field: "id" }], specification: { product: lamps } };
+    const answered = linesOf(lines, named) as { product: { id: string } | null }[];
+    assert.deepEqual(
+      answered.map(({ product: held }) => held?.id ?? null),
+      [null, "p2", null],
+    );
+  });
+
+  it("is one record when the model says so, though it has a field called items", () => {
+    const basket: Meta = { ...product, aggregate: "Basket", display: "items" };
+    basket.fields = { ...product.fields, items: datasetMeta.fields["tags"]! };
+    const bought: Meta = { ...order, fields: { ...order.fields } };
+    const type = "many2one" as const;
+    bought.fields.basket = { ...line.fields["product"]!, type, definition: basket };
+    const held = { id: "o1", basket: { id: "b1", items: ["desk", "lamp"] } };
+
+    const asked: Criteria = { specification: { basket: { specification: { items: {} } } } };
+    assert.deepEqual(answer([held], asked, bought).rows, [held]);
+    const crossed = {
+      through: "basket",
+      selection: { field: "id", operator: "=", value: "b1" },
+    };
+    bought.fields.basket.navigable = true;
+    assert.equal(answer([held], { selection: crossed } as Criteria, bought).rows.length, 1);
+  });
+
+  it("keeps the count of the last page of a walk: what came before it is not in hand", () => {
+    const last = { items: lines.slice(2), count: { value: 90, exact: true }, cursor: null };
+    assert.deepEqual(linesOf(last, { specification: { quantity: {} } }), {
+      items: [{ id: "l3", quantity: 2 }],
+      count: { value: 90, exact: true },
+      cursor: null,
+    });
+  });
+
+  it("reads one «today» for the record and its relations, though the day turns meanwhile", () => {
+    mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-01T23:59:59.999Z") });
+    const placed: Meta = structuredClone(order);
+    const day: FieldMeta = { ...datasetMeta.fields["registered_at"]!, type: "date" };
+    placed.fields.placed_on = day;
+    placed.fields.lines!.definition!.fields.placed_on = day;
+    const atMidnight = {
+      id: "o1",
+      placed_on: "2026-12-01",
+      get lines() {
+        mock.timers.setTime(new Date("2026-12-02T00:00:00Z").getTime());
+        return [{ id: "l1", placed_on: "2026-12-01" }];
+      },
+    };
+    const today: Expression = { field: "placed_on", operator: "=", value: dynamic.today() };
+
+    const asked: Criteria = {
+      selection: today,
+      specification: { lines: { selection: today, specification: {} } },
+    };
+    const [record] = answer<AnyRecord>([atMidnight], asked, placed).rows;
+    mock.timers.reset();
+    assert.deepEqual(record?.lines, [{ id: "l1" }]);
+  });
+
+  it("keeps the count and the cursor of a page that goes on: the rest is not in hand", () => {
+    const first = {
+      items: lines.slice(0, 2),
+      count: { value: 90, exact: true },
+      cursor: "x",
+    };
+    const node: Criteria = {
+      selection: { field: "quantity", operator: ">", value: 1 },
+      specification: { quantity: {} },
+    };
+    assert.deepEqual(linesOf(first, node), {
+      items: [
+        { id: "l1", quantity: 1 },
+        { id: "l2", quantity: 3 },
+      ],
+      count: { value: 90, exact: true },
+      cursor: "x",
+    });
+  });
+});
+
 describe("the cursor", () => {
   it("is refused under an ordering it was not minted for", () => {
     const token = mintCursor(rows[0]!, [{ field: "row_count" }]);
@@ -300,12 +531,54 @@ describe("the cursor", () => {
     assert.equal((key as Date).toISOString(), at.toISOString());
   });
 
+  it("goes on from a date that says no zone, on a machine of any", () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    const unzoned = ["00", "01", "02"].map((hour) => ({
+      ...rows[0]!,
+      dataset_id: hour,
+      registered_at: `2026-01-10T${hour}:00:00`,
+    }));
+    for (const [order, expected] of [
+      ["registered_at", "01"],
+      ["-registered_at", "01"],
+    ] as const) {
+      const asked = criteria<Dataset>().order(order).limit(1);
+      const { cursor } = answer(unzoned, asked, datasetMeta);
+      assert.deepEqual(ids(answer(unzoned, asked.cursor(cursor!), datasetMeta)), [expected]);
+    }
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+
+  it("is refused when the date it carries is none", () => {
+    const token = encodeBase64Url(JSON.stringify({ k: [{ __dt__: "soon" }], o: "at" }));
+    assert.throws(() => readCursor(token, "at"), InvalidCriteria);
+  });
+
   it("is refused when it is not a token at all", () => {
     assert.throws(() => readCursor("not-a-token", "id"), InvalidCriteria);
   });
 });
 
 describe("grouping", () => {
+  it("tells two pairs of texts apart, whatever the texts hold", () => {
+    const pairs = [
+      { ...rows[0]!, name: "a\u0000string:b", encoding: "c" },
+      { ...rows[0]!, name: "a", encoding: "b\u0000string:c" },
+    ];
+    const pivot = pivotOf(
+      pairs,
+      { rows: ["name", "encoding"], columns: [] },
+      undefined,
+      datasetMeta,
+    );
+    assert.deepEqual(
+      pivot.cells.map((cell) => cell.count),
+      [1, 1],
+    );
+  });
+
   it("counts and folds every bucket, and carries the criteria that opens it", () => {
     const page = answerGroups(
       rows,
@@ -561,6 +834,20 @@ describe("the grain", () => {
     });
   });
 
+  it("names no range for a unit that is not in the calendar", () => {
+    assert.equal(rangeNamed("2026-13", "month"), undefined);
+    assert.equal(rangeNamed("2025-W53", "week"), undefined, "2025 has 52 weeks");
+    assert.equal(rangeNamed("2026-W53", "week")?.from, "2026-12-28T00:00:00.000Z");
+  });
+
+  it("reads the year a date writes, whatever it is", () => {
+    assert.equal(cutTo("0099-02-03", "week"), "0099-W06");
+    assert.deepEqual(rangeNamed("0099-02", "month"), {
+      from: "0099-02-01T00:00:00.000Z",
+      to: "0099-03-01T00:00:00.000Z",
+    });
+  });
+
   it("leaves alone what is not a date", () => {
     assert.equal(cutTo("utf-8", "month"), "utf-8");
     assert.equal(cutTo(null, "month"), null);
@@ -597,7 +884,7 @@ describe("a pivot", () => {
       measures: { total: measure.sum("row_count") },
     });
 
-    assert.deepEqual(pivot.rows, [["utf-8"], ["latin-1"]]);
+    assert.deepEqual(pivot.rows, [["latin-1"], ["utf-8"]], "in the order of their values");
     assert.deepEqual(pivot.columns, [["2026-01"], ["2026-02"], ["2026-03"]]);
     assert.equal(cellOf(pivot, ["utf-8"], ["2026-01"])?.count, 2);
     assert.equal(cellOf(pivot, ["utf-8"], ["2026-01"])?.measures?.total, 1500);
@@ -620,6 +907,54 @@ describe("a pivot", () => {
       2250,
       "an average of averages is not an average",
     );
+  });
+
+  it("puts the axes in the order of their values, the empty one last", () => {
+    const kept = [null, "b", "a", undefined].map((encoding, at) => ({ encoding, row: at }));
+    const pivot = pivotOf(kept, { rows: ["encoding"], columns: [] });
+    assert.deepEqual(
+      pivot.row_margin?.map((one) => [one.row, one.count]),
+      [
+        [["a"], 1],
+        [["b"], 1],
+        [[null], 2],
+      ],
+    );
+  });
+
+  it("crosses a part of a date, and folds a decimal digit by digit", () => {
+    const amounts: Meta = {
+      ...datasetMeta,
+      fields: {
+        id: { type: "text", nullable: false, sortable: true, ops: [], kind: "scalar" },
+        day: { type: "date", nullable: false, sortable: true, ops: [], kind: "scalar" },
+        amount: {
+          type: "number",
+          exact: true,
+          nullable: false,
+          sortable: true,
+          ops: [],
+          kind: "scalar",
+        },
+      },
+    };
+    const paid = [
+      { id: "a", day: "2025-03-01", amount: "0.10" },
+      { id: "b", day: "2026-03-31", amount: "0.20" },
+    ];
+    const pivot = pivotOf(
+      paid,
+      {
+        rows: [{ field: "day", part: "month" }],
+        columns: [["day", "year"]],
+        measures: { paid: measure.sum("amount") },
+      },
+      "America/La_Paz",
+      amounts,
+    );
+    assert.deepEqual(pivot.rows, [[3]], "a day is no instant: it stays in March");
+    assert.deepEqual(pivot.columns, [["2025"], ["2026"]]);
+    assert.equal(pivot.total?.measures?.paid, "0.30");
   });
 
   it("cuts a column on the caller's clock", () => {
@@ -667,7 +1002,7 @@ describe("grouping a path, a fold, and a date on the caller's clock", () => {
       () => groupsOf(rows, criteria<Dataset>().groupBy("runs" as never).value, datasetMeta),
       ProgrammingError,
     );
-    // `validate` would drop a to-many and answer the rest. A memory store refuses the name.
+    // A database says it is a to-many; memory holds no relation at all, and says that.
     assert.throws(
       () => answerGroups(rows, criteria<Dataset>().groupBy("runs" as never), datasetMeta),
       (error: unknown) =>
@@ -751,8 +1086,8 @@ describe("grouping a path, a fold, and a date on the caller's clock", () => {
     const empty = asc.rows.find((one) => one.value === null)!;
     assert.deepEqual(empty.criteria.selection, {
       field: "registered_at",
-      operator: "is null",
-      value: true,
+      operator: "=",
+      value: null,
     });
     assert.deepEqual(
       answer(dated, empty.criteria, meta).rows.map((one) => one.dataset_id),

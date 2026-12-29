@@ -1,6 +1,5 @@
 import type { AnyRecord, Criteria, Sort } from "@sincpro/criteria/criteria/grammar";
-import { beyond, readCursor, signatureOf } from "@sincpro/criteria/engine/cursor";
-import { mintCursor } from "@sincpro/criteria/engine/cursor";
+import { beyond, mintCursor, readCursor, signatureOf } from "@sincpro/criteria/engine/cursor";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 
 /** How many rows a page brings when nobody said. The engine's own default. */
@@ -45,6 +44,6 @@ export function paginate<T = AnyRecord>(
 
   return {
     rows,
-    cursor: more && last !== undefined && resumable ? mintCursor(last, sorts) : null,
+    cursor: more && last !== undefined && resumable ? mintCursor(last, sorts, meta) : null,
   };
 }

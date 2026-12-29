@@ -1,5 +1,5 @@
 import type { AnyRecord, Operator } from "@sincpro/criteria/criteria/grammar";
-import { isInstant } from "@sincpro/criteria/engine/temporal";
+import { isCalendarDate, isInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta, FieldType, Meta } from "@sincpro/criteria/meta/meta";
 
 const COMPARABLE: Operator[] = ["=", "!=", ">", ">=", "<", "<=", "between"];
@@ -100,7 +100,8 @@ function typeOf(value: unknown): FieldType {
     case "number":
       return Number.isInteger(value) ? "integer" : "number";
     case "string":
-      return isInstant(value) ? "datetime" : "text";
+      if (!isInstant(value)) return "text";
+      return isCalendarDate(value) ? "date" : "datetime";
     default:
       return "unknown";
   }
@@ -109,17 +110,15 @@ function typeOf(value: unknown): FieldType {
 /**
  * The type that holds both of two readings of the same column.
  *
- * A column of whole numbers that turns out to carry a decimal is a number; anything else that
- * disagrees is read as text, which is the type every value can be written in.
+ * A column of whole numbers that turns out to carry a decimal is a number, and one of days that
+ * turns out to carry a time is a date-time; anything else that disagrees is read as text, which
+ * is the type every value can be written in.
  */
 function widen(mine: FieldType, theirs: FieldType): FieldType {
   if (mine === "unknown") return theirs;
   if (mine === theirs) return mine;
-  if (
-    (mine === "integer" && theirs === "number") ||
-    (mine === "number" && theirs === "integer")
-  ) {
-    return "number";
-  }
+  const both = [mine, theirs];
+  if (both.includes("integer") && both.includes("number")) return "number";
+  if (both.includes("date") && both.includes("datetime")) return "datetime";
   return "text";
 }

@@ -16,8 +16,8 @@ different customers for one filter, and a cursor minted on the phone cannot resu
 
 - **Specification evaluated in memory** ([Evans & Fowler](https://martinfowler.com/apsupp/spec.pdf)):
   the same predicate that becomes SQL is also a function over an object.
-- **SQL's [three-valued logic](https://en.wikipedia.org/wiki/Three-valued_logic#SQL)**: `NULL`
-  compares to nothing; a condition on a missing value is neither true nor false.
+- **SQL's [three-valued logic](https://en.wikipedia.org/wiki/Three-valued_logic#SQL)**: a missing
+  value is not more, less or like anything; asked for with `= null`, it is found.
 - **Contract tests** ([Fowler](https://martinfowler.com/bliki/ContractTest.html)): one set of
   cases, run against both implementations, keeps them equal.
 
@@ -32,26 +32,32 @@ different customers for one filter, and a cursor minted on the phone cannot resu
 
 ## How Sincpro does it, and why
 
-- **One grammar, two engines, one suite.** `tests/criteria-parity.json` and
-  `tests/criteria-resolution.json` are written in `sincpro_framework` and copied byte for byte
-  (`make sync-parity`); the Python engine and this one must answer every case alike.
-- **SQL's oddities on purpose.** `NULL` compares to nothing; two lists compare by their members;
-  `like` and `starts with` ignore case and accents (`fold`), and `%` and `_` are the text itself.
-  A nullable column orders `NULL` first ascending and last descending, as `ORDER BY` does.
+- **One grammar, one contract.** Three files are written in `sincpro_framework` and copied byte for
+  byte (`make sync-parity`); its memory store, SQLite, PostgreSQL and this engine must answer
+  every case alike: `criteria-parity.json` (which records a filter keeps),
+  `criteria-resolution.json` (what a dynamic value reads to) and `criteria-answers.json` (whole
+  readings: pages, order, cursors, what is dropped, clocks, groups and their measures, and what is
+  refused, with its words).
+- **SQL's oddities on purpose.** `NULL` is not more nor less than anything; two lists compare by
+  their members; `like` and `starts with` ignore case and accents (`fold`), and `%` and `_` are
+  the text itself. A nullable column orders `NULL` first ascending and last descending, as
+  `ORDER BY` does.
+- **Decimals never go through `Number`.** A field the model marks `exact` is compared, summed and
+  averaged digit by digit, and answered as text: `"0.10"` and `"0.20"` sum `"0.30"`.
 - **Cursors cross.** A keyset token minted here is read by the server, and the other way round.
 
 ```mermaid
 flowchart LR
-    Cases["criteria-parity.json<br/>written in sincpro_framework"] --> Py["Python engine<br/>ddd/criteria/evaluate.py"]
-    Cases --> Ts["this engine<br/>matches · filtered · sort · cursor"]
+    Cases["criteria-parity.json · criteria-answers.json<br/>written in sincpro_framework"] --> Py["memory · SQLite · PostgreSQL"]
+    Cases --> Ts["this engine<br/>matches · answer · answerGroups"]
     Py --> Same{"same answers"}
     Ts --> Same
 ```
 
 ## Executable example
 
-A filter answered over rows in hand agrees with SQL: `NULL` never compares, and text matches
-without case or accents:
+A filter answered over rows in hand agrees with SQL: a product without a parent is not «other than
+P-1», and text matches without case or accents:
 
 ```ts runnable
 import assert from "node:assert/strict";
@@ -74,10 +80,49 @@ assert.equal(
   false,
 );
 assert.deepEqual(
-  filtered(products, { field: "parent_id", operator: "is null", value: true }).map(
-    (p) => p.code,
-  ),
+  filtered(products, { field: "parent_id", operator: "=", value: null }).map((p) => p.code),
   ["P-1"],
+);
+```
+
+A whole reading is answered on the clock of whoever asks. At 02:00 UTC on 1 February it is still 31
+January in La Paz, so the order placed then is not of February there:
+
+```ts runnable
+import { criteria, type Meta } from "@sincpro/criteria";
+import { answer, answerGroups } from "@sincpro/criteria/engine";
+
+const scalar = { nullable: false, sortable: true, kind: "scalar" } as const;
+const orders: Meta = {
+  aggregate: "Order",
+  identity: "id",
+  default_order: "id",
+  fields: {
+    id: { ...scalar, type: "text", ops: ["="] },
+    placed_at: { ...scalar, type: "datetime", ops: ["=", ">=", "<", "between"] },
+  },
+};
+const placed = [
+  { id: "o1", placed_at: "2026-02-01T02:00:00Z" },
+  { id: "o2", placed_at: "2026-02-03T15:00:00Z" },
+];
+
+const sinceFebruary = criteria().selection(["placed_at", ">=", "2026-02-01"]);
+assert.deepEqual(
+  answer(placed, sinceFebruary, orders, "America/La_Paz").rows.map((order) => order.id),
+  ["o2"],
+);
+assert.deepEqual(
+  answerGroups(
+    placed,
+    criteria().groupBy(["placed_at", "month"]),
+    orders,
+    "America/La_Paz",
+  ).rows.map((month) => [month.value, month.count]),
+  [
+    ["2026-01", 1],
+    ["2026-02", 1],
+  ],
 );
 ```
 
@@ -85,13 +130,28 @@ assert.deepEqual(
 
 ### The read itself, over rows in hand
 
-`matches(row, filter)` and `filtered(rows, filter)` answer the same filter over rows already
-in hand, and agree with SQL including where SQL is odd: `NULL` compares to nothing, two lists
-are compared by their members. The rest of the machine — sorting, keyset cursors, folds,
-pivots — is `@sincpro/criteria/engine`, and a token minted there can be read by the server.
+| Function                                          | Answers                                                                   |
+| ------------------------------------------------- | ------------------------------------------------------------------------- |
+| `matches(row, filter, meta?, resolution?)`        | whether one record answers the filter — a form's rule, a row just changed |
+| `filtered(rows, filter, meta?, resolution?)`      | the records that answer it, in the order given                            |
+| `answer(rows, criteria, meta, clock?)`            | the page a server would: filtered, ordered, paged, counted, masked        |
+| `answerGroups(rows, criteria, meta, clock?)`      | the groups, each with its measures and the criteria that opens it         |
+| `answerPivot(rows, criteria, axes, meta, clock?)` | two axes crossed, with their margins                                      |
+| `valueOf(formula, record)`                        | what a computed field is worth; `undefined` when the record does not say  |
+
+`matches` and `filtered` take the filter as it is written and compare the values as they are; with the
+model's `meta`, by the type of each field ([how a value is read](criteria.md#how-a-value-is-read)).
+The other three read the whole criteria as a server does: they drop and tell what the model
+cannot answer, and throw what it refuses. A `clock` is a zone (`"America/La_Paz"`) or everything a
+dynamic value reads (`{ timeZone, now, context }`); UTC without one.
+
+The rest of the machine — sorting, keyset cursors, folds — is exported beside them, and a token
+minted there is read by the server.
 
 ## What it does not do
 
-- It holds no relations: crossing or grouping by a relation over rows in hand throws; the
-  database adapter answers it.
+- It follows no key: a filter crosses, and a `specification` brings, the records a row already holds
+  (`lines`, `customer`), each by its own node — its filter, its order, its page. Grouping by a
+  relation throws; the database answers it.
 - It is not a database: no indexes, no joins, no transactions. It answers what is in memory.
+- An instant has the milliseconds of a JavaScript `Date`: two that differ by less are one.
