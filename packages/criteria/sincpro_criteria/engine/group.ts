@@ -16,10 +16,11 @@ import {
 } from "@sincpro/criteria/criteria/grammar";
 import { merge, pageAsked } from "@sincpro/criteria/criteria/merge";
 import { axisValues } from "@sincpro/criteria/engine/axes";
-import { isExact, keyOf, missing, sortedBy } from "@sincpro/criteria/engine/compare";
+import { comparingOf, keyOf, missing, sortedBy } from "@sincpro/criteria/engine/compare";
 import { mintCursor } from "@sincpro/criteria/engine/cursor";
 import { matches } from "@sincpro/criteria/engine/evaluate";
 import { rangeNamed, startsOf } from "@sincpro/criteria/engine/grain";
+import type { Split } from "@sincpro/criteria/engine/levels";
 import { inOrderOf, splitBy } from "@sincpro/criteria/engine/levels";
 import { describeMeasures, measured } from "@sincpro/criteria/engine/measure";
 import { DEFAULT_LIMIT } from "@sincpro/criteria/engine/paginate";
@@ -137,9 +138,9 @@ function ordered<T>(
   level: Level<T>,
   meta: Meta,
 ): Folded<T>[] {
-  const exact = isExact(meta, level.field);
+  const comparing = comparingOf(meta, level.field);
   const answered = describeMeasures(grouping, meta);
-  let sorted = sortedBy(groups, ({ value }) => value, { exact, empty: "last" });
+  let sorted = sortedBy(groups, ({ value }) => value, { comparing, empty: "last" });
   const place = new Map(sorted.map((group, position) => [group, position]));
   const numberOf = (group: Folded<T>, name: string): unknown =>
     name === GROUP_COUNT ? group.rows.length : group.measures[name];
@@ -151,7 +152,7 @@ function ordered<T>(
     sorted = sortedBy(
       sorted,
       (group) => (field in answered.fields ? numberOf(group, field) : place.get(group)),
-      { exact: isExact(answered, field), descending },
+      { comparing: comparingOf(answered, field), descending },
     );
   }
   if (applied[0] !== undefined && applied[0].field in answered.fields) {
@@ -177,10 +178,10 @@ function folded<T>(
     const described = meta.fields[level.field];
     if (described === undefined)
       throw new InvalidCriteria(`'${level.field}': no such field on ${meta.aggregate}`);
-    const exact = isExact(meta, level.field);
-    const known = new Set(groups.map(({ path }) => keyOf(path[0], exact)));
+    const comparing = comparingOf(meta, level.field);
+    const known = new Set(groups.map(({ path }) => keyOf(path[0], comparing)));
     for (const value of axisValues(level, described, criteria.selection, zone)) {
-      if (!known.has(keyOf(value, exact))) groups.push({ path: [value], rows: [] });
+      if (!known.has(keyOf(value, comparing))) groups.push({ path: [value], rows: [] });
     }
   }
 
@@ -412,13 +413,32 @@ export function bucketsOf<T = AnyRecord>(
   return groupsOf(rows, criteria, meta, zone).buckets;
 }
 
+/** The groups of the deepest level inside this one that are answered, itself when it is there: a
+ *  filter over the groups leaves some out at every level. */
+function deepestIn<T>(
+  group: Folded<T>,
+  above: readonly unknown[],
+  grouping: Grouping<T>,
+  criteria: Criteria<T>,
+  levels: readonly Level<T>[],
+  meta: Meta,
+  zone: string | undefined,
+): Split<T>[] {
+  const path = [...above, group.value];
+  const [level, ...rest] = levels;
+  if (level === undefined) return [{ path, rows: group.rows }];
+  return folded(group.rows, grouping, criteria, level, meta, zone).flatMap((below) =>
+    deepestIn(below, path, grouping, criteria, rest, meta, zone),
+  );
+}
+
 /**
  * The first rows of every group of the deepest level, as many of each as the page asks for: the
  * records that come beside the groups when a criteria asks for both.
  *
  * Context: a page of every row would leave the last groups with none. The groups come by their
- * values, the empty one first, and the rows of each in the criteria's order. When a page or a
- * filter over the groups leaves some of the first level out, their rows stay out too.
+ * values, the empty one first, and the rows of each in the criteria's order. The rows of a group
+ * that is not answered — a page or a filter over the groups leaves it out — stay out too.
  *
  * @example
  * // the two largest datasets of each encoding
@@ -431,18 +451,18 @@ export function firstOfEachGroup<T = AnyRecord>(
   zone?: string,
 ): T[] {
   const { limit = DEFAULT_LIMIT } = criteria.pagination ?? {};
-  const levels = criteria.grouping?.group_by ?? [];
-  const first = levels[0];
-  if (first === undefined) return [];
-  const exact = isExact(meta, first.field);
-  const answered = new Set(
-    bucketsOf(rows, criteria, meta, zone).map(({ value }) => keyOf(value, exact)),
-  );
+  const grouping = criteria.grouping;
+  const [level, ...rest] = grouping?.group_by ?? [];
+  if (grouping === undefined || level === undefined) return [];
+  refuseWhatCannotBeAnswered(criteria, grouping);
+  refuseAsMemory(grouping, meta);
+
   const inOrder = sortRows(rows, orderingFor(criteria, meta), meta);
-  const groups = splitBy(inOrder, levels, meta, zone).filter(({ path }) =>
-    answered.has(keyOf(path[0], exact)),
+  const first = folded(inOrder, grouping, criteria, level, meta, zone);
+  const answered = paged(first, grouping as Grouping).flatMap((group) =>
+    deepestIn(group, [], grouping, criteria, rest, meta, zone),
   );
-  return inOrderOf(groups, levels, meta, "first").flatMap((group) =>
+  return inOrderOf(answered, [level, ...rest], meta, "first").flatMap((group) =>
     group.rows.slice(0, limit),
   );
 }

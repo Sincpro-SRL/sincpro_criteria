@@ -386,6 +386,32 @@ describe("rows in hand read on a clock", () => {
     );
   });
 
+  it("folds every row the source matched, though its «today» was another", async () => {
+    const server = fromRows<Dataset>([night, noon], {
+      meta: datasetMeta,
+      clock: { ...clock, now: new Date("2026-12-01T02:00:00Z") },
+    });
+    const mine = resource<Dataset>(
+      { read: (written) => server.read(written) },
+      { groupLocally: true, clock },
+    );
+
+    const { rows: groups } = await mine.groups(today.groupBy("encoding"));
+    assert.equal(groups[0]!.count, 2);
+    assert.deepEqual(
+      groups[0]!.criteria.selection,
+      {
+        all: [
+          { field: "registered_at", operator: ">=", value: "2026-12-01T04:00:00.000Z" },
+          { field: "encoding", operator: "=", value: "utf-8" },
+        ],
+      },
+      "it opens on the rows that were asked, not on every one of its value",
+    );
+    const pivot = await mine.pivot(today, { rows: ["encoding"], columns: [] });
+    assert.equal(pivot.total?.count, 2);
+  });
+
   it("cuts its groups and the columns of a pivot on it", async () => {
     const mine = resource<Dataset>(
       fromRows([night, noon], { meta: datasetMeta, clock: "America/La_Paz" }),

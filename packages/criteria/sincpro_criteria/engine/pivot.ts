@@ -76,7 +76,8 @@ export function pivotOf<T = AnyRecord>(
 }
 
 /**
- * The cell where one row key crosses one column key, or `undefined` when nothing fell there.
+ * The cell where one row key crosses one column key, or `undefined` when nothing fell there. The
+ * keys are the ones `rows` and `columns` list, as they are written there.
  *
  * @example
  * cellOf(pivot, ["utf-8"], ["2026-01"])?.count;
@@ -86,6 +87,6 @@ export function cellOf(
   row: readonly unknown[],
   column: readonly unknown[],
 ): PivotCell | undefined {
-  const wanted = keyOf([row, column]);
-  return pivot.cells.find((cell) => keyOf([cell.row, cell.column]) === wanted);
+  const wanted = keyOf([row, column], "text");
+  return pivot.cells.find((cell) => keyOf([cell.row, cell.column], "text") === wanted);
 }

@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import type { Meta } from "@sincpro/criteria";
 import {
   criteria,
+  dynamic,
   InvalidCriteria,
   measure,
   readFilter,
@@ -129,6 +130,20 @@ describe("values are read into the type the column compares against", () => {
     );
     assert.deepEqual(dropped, []);
     assert.deepEqual(checked.selection, readFilter(["producer_id", "is null", true]));
+  });
+
+  it("sends a dynamic value as it is: the server reads what it holds", () => {
+    const given = dynamic.param("given");
+    for (const asked of [
+      { field: "producer_id", operator: "is null", value: given },
+      { field: "row_count", operator: "in", value: given },
+      { field: "row_count", operator: "between", value: given },
+      { field: "tags", operator: "=", value: given },
+    ] as const) {
+      const { criteria: checked, dropped } = validate({ selection: asked }, datasetMeta);
+      assert.deepEqual(dropped, [], asked.operator);
+      assert.deepEqual(checked.selection, asked);
+    }
   });
 
   it("asks about one member of a list column", () => {

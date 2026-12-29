@@ -317,7 +317,8 @@ its numbers and dates, a URL that holds only text, or a form that sends an empty
 **Whoever asks has a clock**: the `timezone` of the server's context, or the `clock` that
 [`fromRows`](sources.md) is given; UTC without one. A day over a date-time is its midnight there,
 alone or in a `between`, written or [dynamic](dynamic-values.md). A day over a day is that day
-everywhere.
+everywhere, and a moment over a day is the day it writes when nobody said a clock. A text is compared
+as it is written, even when it writes a date.
 
 ### Archived records: «Active / Archived / All»
 

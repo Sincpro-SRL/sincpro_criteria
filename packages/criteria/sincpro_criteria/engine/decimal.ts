@@ -16,9 +16,9 @@ export interface Decimal {
  * How a decimal is written: a sign, digits with a point, and the exponent Python writes a zero of
  * many places with (`"0E-8"`). Four digits of exponent hold any number a column can.
  */
-const WRITTEN = /^\s*([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d{1,4}))?\s*$/i;
+const WRITTEN = /^\s*([+-]?)(?=\.?\d)(\d*)(?:\.(\d*))?(?:e([+-]?\d{1,4}))?\s*$/i;
 
-/** How many places a division gives an answer that never ends: a third is 28 threes. */
+/** How many places a division adds to an answer that never ends: a third is 28 threes. */
 const PLACES = 28;
 
 /**
@@ -33,8 +33,7 @@ export function readDecimal(value: unknown): Decimal | undefined {
   if (typeof value !== "number" && typeof value !== "string") return undefined;
   const parts = WRITTEN.exec(String(value));
   if (parts === null) return undefined;
-  const [, sign, whole = "", fraction = "", exponent = "0"] = parts;
-  if (whole === "" && fraction === "") return undefined;
+  const [, sign, whole, fraction = "", exponent = "0"] = parts;
   const magnitude = BigInt(`${whole}${fraction}`);
   const digits = sign === "-" ? -magnitude : magnitude;
   const scale = fraction.length - Number(exponent);
@@ -85,12 +84,12 @@ export function shortest({ digits, scale }: Decimal): Decimal {
   return { digits, scale };
 }
 
-/** A decimal shared among `count`: exact when it ends, and rounded at {@link PLACES} when not. */
+/** A decimal shared among `count`: exact when it ends, and {@link PLACES} more places when not. */
 export function shared(whole: Decimal, count: number): Decimal {
   const among = BigInt(count);
   if (whole.digits % among === 0n)
     return { digits: whole.digits / among, scale: whole.scale };
-  const scale = Math.max(whole.scale, PLACES);
+  const scale = whole.scale + PLACES;
   const half = whole.digits < 0n ? -among / 2n : among / 2n;
   return shortest({ digits: (widened(whole, scale) + half) / among, scale });
 }

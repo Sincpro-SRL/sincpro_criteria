@@ -140,6 +140,14 @@ describe("a computation written down, answered as the server answers it", () => 
       "a page that is the last one is every line",
     );
     assert.equal(
+      valueOf(total, {
+        discount: "2.00",
+        lines: { items: lines, count: { value: 7, exact: true }, cursor: null },
+      }),
+      undefined,
+      "the last page of a walk is not the whole of them",
+    );
+    assert.equal(
       valueOf(total, { discount: "2.00", lines: { items: lines, cursor: "more" } }),
       undefined,
       "the first page of many is not a total",

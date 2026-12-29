@@ -5,9 +5,10 @@ import type {
   MeasureFunction,
 } from "@sincpro/criteria/criteria/grammar";
 import { GROUP_COUNT } from "@sincpro/criteria/criteria/grammar";
+import type { Comparing } from "@sincpro/criteria/engine/compare";
 import {
   compareValues,
-  isExact,
+  comparingOf,
   keyOf,
   missing,
   sortedBy,
@@ -53,7 +54,7 @@ function sumOf(values: readonly unknown[]): number {
  * percentileOf(["9.50", "0.20"], 0.5, true); // "4.850"
  */
 function percentileOf(values: readonly unknown[], fraction: number, exact: boolean): unknown {
-  const ordered = sortedBy(values, (value) => value, { exact });
+  const ordered = sortedBy(values, (value) => value, { comparing: exact });
   const at = fraction * (ordered.length - 1);
   const below = Math.floor(at);
   if (at === below) return ordered[below];
@@ -71,18 +72,27 @@ function percentileOf(values: readonly unknown[], fraction: number, exact: boole
  * Nothing to fold has no value: a sum of 0 would be one. A decimal field is folded exactly and
  * answered as text, as the server answers it: `"0.1"` and `"0.2"` sum `"0.3"`.
  */
-function folded<T>(measure: Measure<T>, values: readonly unknown[], exact: boolean): unknown {
+function folded<T>(
+  measure: Measure<T>,
+  values: readonly unknown[],
+  comparing: Comparing,
+): unknown {
   const asked = measure.function;
+  const exact = comparing === true;
   if (asked === "count") return values.length;
-  if (asked === "count_distinct") return new Set(values.map((one) => keyOf(one, exact))).size;
+  if (asked === "count_distinct") {
+    return new Set(values.map((one) => keyOf(one, comparing))).size;
+  }
   if (values.length === 0) return null;
   switch (asked) {
     case "min":
       return values.reduce((least, one) =>
-        compareValues(one, least, exact) < 0 ? one : least,
+        compareValues(one, least, comparing) < 0 ? one : least,
       );
     case "max":
-      return values.reduce((most, one) => (compareValues(one, most, exact) > 0 ? one : most));
+      return values.reduce((most, one) =>
+        compareValues(one, most, comparing) > 0 ? one : most,
+      );
     case "bool_and":
       return values.every((one) => one === true);
     case "bool_or":
@@ -121,7 +131,7 @@ export function measured<T = AnyRecord>(
     const values = rows
       .map((row) => (row as AnyRecord)[one.field])
       .filter((value) => !missing(value));
-    numbers[name] = folded(one, values, isExact(meta, one.field));
+    numbers[name] = folded(one, values, comparingOf(meta, one.field));
   }
   return numbers;
 }

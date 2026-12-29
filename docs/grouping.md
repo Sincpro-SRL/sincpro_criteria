@@ -252,7 +252,8 @@ criteria<Dataset>().groupBy({ field: "registered_at", part: "month" }); // 1 …
 `hour`. A date-time is cut on the caller's timezone when the engine is given one
 (`America/La_Paz`: an order at 02:00 UTC on 1 December is November); with none, the cut is UTC.
 A calendar date (`2026-12-01`) is the same day in every zone and is never moved, nor is a text that
-writes one: a text column is cut the same way, and its month opens on the texts that start with it.
+starts with one: it is cut by the date it writes, whatever zone it says, and its month opens on the
+texts that start with it.
 A date-time with no value is the empty group (`value: null`), last when the groups rise and first
 when they fall. A level takes a grain or a part, not both. **A group of a part cannot be
 opened**: «every March» is not a condition on the date, so its bucket says `openable: false` and
@@ -290,9 +291,9 @@ number over many rows, so ordering by a measure leaves nothing to resume past.
 
 A criteria that groups may bring its records too, in the same answer: with a page asked, the first
 rows of every group of the deepest level, as many of each as `.limit(n)` says and one group after
-another. They are the rows of the groups that are answered: a page of groups or a `whereMeasures`
-leaves out the rows of the others with them. `count` is how many came, and there is no cursor, because
-each group goes on by its own.
+another. They are the rows of the groups that are answered: the ones a page of groups leaves out, or a
+`whereMeasures` at any level, take theirs with them. `count` is how many came, and there is no cursor,
+because each group goes on by its own.
 
 The page of groups cuts the **first level only**: the levels below come whole for the groups on
 it, and a level below is paged by opening a group — `bucket.criteria` grouped by that level,

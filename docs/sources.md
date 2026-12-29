@@ -133,7 +133,7 @@ answer's `groups`, by their name. `group` and `pivot` are optional: a
 source without them says so, and `resource(source, { groupLocally: true })` will read the
 matching rows and group them here instead — opt-in, because a screen that quietly downloads a
 table is worse than one that says the source cannot group. It reads every row that matches, whole, and
-folds them by the definition the source gives; `clock` is the zone its months are cut on.
+folds them all by the definition the source gives; `clock` is the zone its months are cut on.
 
 `@sincpro/criteria/rest` writes that one line for the common case — `GET {baseUrl}?criteria=…`.
 `group()` reuses that same URL by default: the criteria's own `grouping` is what asks for it,
@@ -204,31 +204,28 @@ service later by swapping the source. `InvoiceLine` is
 ```ts
 import { criteria, fromRows, resource } from "@sincpro/criteria";
 
-const lines = resource(
-  fromRows<InvoiceLine>(
-    [
-      {
-        line_id: "l1",
-        name: "Hosting",
-        account_id: "4100",
-        analytic_account_id: "a-ops",
-        debit: 1200,
-        credit: 0,
-        date: "2026-01-15",
-      },
-      {
-        line_id: "l2",
-        name: "Rent",
-        account_id: "6100",
-        analytic_account_id: null,
-        debit: 800,
-        credit: 0,
-        date: "2026-02-01",
-      },
-    ],
-    { identity: "line_id" },
-  ),
-);
+const inHand: InvoiceLine[] = [
+  {
+    line_id: "l1",
+    name: "Hosting",
+    account_id: "4100",
+    analytic_account_id: "a-ops",
+    debit: 1200,
+    credit: 0,
+    date: "2026-01-15",
+  },
+  {
+    line_id: "l2",
+    name: "Rent",
+    account_id: "6100",
+    analytic_account_id: null,
+    debit: 800,
+    credit: 0,
+    date: "2026-02-01",
+  },
+];
+
+const lines = resource(fromRows(inHand, { identity: "line_id" }));
 
 const page = await lines.page(
   criteria<InvoiceLine>()
@@ -241,7 +238,7 @@ page.rows; // the hosting line
 page.count; // { value: 1, exact: true }
 
 // «today» and «this month» are the ones of whoever asks, UTC without a clock
-fromRows(orders, { meta, clock: "America/La_Paz" });
+const inLaPaz = fromRows(inHand, { identity: "line_id", clock: "America/La_Paz" });
 ```
 
 ### JSON-RPC against sincpro_framework

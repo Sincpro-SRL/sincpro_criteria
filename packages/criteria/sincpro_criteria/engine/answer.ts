@@ -19,7 +19,7 @@ import { isCollection, isWhole, recordsIn } from "@sincpro/criteria/engine/relat
 import type { ResolutionContext } from "@sincpro/criteria/engine/resolve";
 import { resolve } from "@sincpro/criteria/engine/resolve";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
-import type { Meta } from "@sincpro/criteria/meta/meta";
+import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
 import { isRelational } from "@sincpro/criteria/meta/meta";
 import type { Bucket, Dropped, Page, Pivot } from "@sincpro/criteria/page/page";
 import { validate } from "@sincpro/criteria/validate";
@@ -30,27 +30,23 @@ export type Clock = string | ResolutionContext;
 /** How many records of a relation come with each record when its node asks for no page. */
 const NESTED_LIMIT = 40;
 
-/** A criteria as it is run: the rows that match it, and what the model could not answer. */
+/** A criteria as it is run: what the model could not answer, and the clock it is read on. */
 interface Asked<T> {
   criteria: Criteria<T>;
   dropped: Dropped[];
-  matching: T[];
-  zone: string | undefined;
+  resolution: ResolutionContext;
 }
 
 /**
  * The criteria read as a server reads it: its days and dynamic values on the clock of the caller,
- * then each value by the type of its field.
+ * then each value by the type of its field. «Now» is one instant for the whole answer, the
+ * relations it brings included.
  *
  * @throws {InvalidCriteria} when it asks for something the model refuses.
  */
-function read<T>(
-  rows: readonly T[],
-  written: Criteria<T>,
-  meta: Meta,
-  clock: Clock | undefined,
-): Asked<T> {
-  const resolution = typeof clock === "string" ? { timeZone: clock } : clock;
+function read<T>(written: Criteria<T>, meta: Meta, clock: Clock | undefined): Asked<T> {
+  const asker = typeof clock === "string" ? { timeZone: clock } : clock;
+  const resolution: ResolutionContext = { now: new Date(), ...asker };
   const selection = resolve(written.selection, resolution, meta);
   const totals = resolve(
     written.grouping?.where_measures as Expression | undefined,
@@ -66,12 +62,7 @@ function read<T>(
     meta,
   );
   if (refused[0] !== undefined) throw new InvalidCriteria(refused[0].message);
-  return {
-    criteria,
-    dropped,
-    matching: filtered(rows, criteria.selection, meta, resolution),
-    zone: resolution?.timeZone,
-  };
+  return { criteria, dropped, resolution };
 }
 
 /** Whether a criteria asks for the first rows of every group, and not for a page of them all. */
@@ -106,15 +97,16 @@ function brought(specification: Specification, meta: Meta): string[] {
 function related(
   held: unknown,
   node: Criteria,
+  relation: FieldMeta,
   definition: Meta,
   clock: Clock | undefined,
 ): unknown {
-  const isPage = isCollection(held);
+  const isPage = isCollection(held, relation);
   if (isPage && !isWhole(held)) {
     const cut = (one: unknown): unknown => masked(one, node.specification, definition, clock);
     return { ...held, items: held.items?.map(cut) ?? null };
   }
-  const records = recordsIn(held) as readonly AnyRecord[];
+  const records = recordsIn(held, relation) as readonly AnyRecord[];
   const limit = node.pagination?.limit ?? (isPage ? NESTED_LIMIT : records.length);
   const asked = { ...node, grouping: {}, pagination: { limit } };
   const { rows, count, cursor } = answer(records, asked, definition, clock);
@@ -164,7 +156,7 @@ export function masked<T>(
     const cut = (one: unknown): unknown =>
       definition === undefined ? one : masked(one, node.specification, definition, clock);
     if (field !== undefined && definition !== undefined && isRelational(field)) {
-      out[name] = related(value, node, definition, clock);
+      out[name] = related(value, node, field, definition, clock);
     } else {
       out[name] = Array.isArray(value) ? value.map(cut) : cut(value);
     }
@@ -200,16 +192,17 @@ export function answer<T = AnyRecord>(
   meta: Meta,
   clock?: Clock,
 ): Page<T> {
-  const { criteria, dropped, matching, zone } = read(rows, plain(written), meta, clock);
+  const { criteria, dropped, resolution } = read(plain(written), meta, clock);
+  const matching = filtered(rows, criteria.selection, meta, resolution);
   const sorts = orderingFor(criteria, meta);
   const ofGroups = asksRowsOfGroups(criteria);
   const page: Paged<T> = ofGroups
-    ? { rows: firstOfEachGroup(matching, criteria, meta, zone), cursor: null }
+    ? { rows: firstOfEachGroup(matching, criteria, meta, resolution.timeZone), cursor: null }
     : paginate(sortRows(matching, sorts, meta), criteria, sorts, meta);
 
   return {
     // Masked after paging: the cursor was minted from the whole row, as the server mints it.
-    rows: page.rows.map((row) => masked(row, criteria.specification, meta, clock)),
+    rows: page.rows.map((row) => masked(row, criteria.specification, meta, resolution)),
     cursor: page.cursor,
     // In memory there is nothing to cap: the rows are all here, so the count is exact
     // whatever the criteria was willing to settle for.
@@ -220,6 +213,39 @@ export function answer<T = AnyRecord>(
     meta,
     dropped,
   };
+}
+
+/** The groups of the rows that match, and what the envelope around them says. */
+function groupsAnswered<T>(
+  matching: readonly T[],
+  { criteria, dropped, resolution }: Asked<T>,
+  meta: Meta,
+): Page<Bucket<T>> {
+  const zone = resolution.timeZone;
+  const { buckets, groupsCount } = groupsOf(matching, criteria, meta, zone);
+  const answered = asksRowsOfGroups(criteria)
+    ? firstOfEachGroup(matching, criteria, meta, zone)
+    : matching;
+  return {
+    rows: buckets,
+    cursor: null,
+    count: criteria.count === "none" ? null : { value: answered.length, exact: true },
+    meta,
+    dropped,
+    groupsCount,
+  };
+}
+
+/** A criteria that groups, read. A relation is the database's to follow: said by name before the
+ *  model is asked about it. */
+function readGrouping<T>(
+  written: CriteriaFor<T>,
+  meta: Meta,
+  clock: Clock | undefined,
+): Asked<T> {
+  const asked = plain(written);
+  refuseAsMemory(asked.grouping, meta);
+  return read(asked, meta, clock);
 }
 
 /**
@@ -243,22 +269,26 @@ export function answerGroups<T = AnyRecord>(
   meta: Meta,
   clock?: Clock,
 ): Page<Bucket<T>> {
-  const asked = plain(written);
-  // A relation is the database's to follow: said by name before the model is asked about it.
-  refuseAsMemory(asked.grouping, meta);
-  const { criteria, dropped, matching, zone } = read(rows, asked, meta, clock);
-  const { buckets, groupsCount } = groupsOf(matching, criteria, meta, zone);
-  const answered = asksRowsOfGroups(criteria)
-    ? firstOfEachGroup(matching, criteria, meta, zone)
-    : matching;
-  return {
-    rows: buckets,
-    cursor: null,
-    count: criteria.count === "none" ? null : { value: answered.length, exact: true },
-    meta,
-    dropped,
-    groupsCount,
-  };
+  const asked = readGrouping(written, meta, clock);
+  const { criteria, resolution } = asked;
+  return groupsAnswered(filtered(rows, criteria.selection, meta, resolution), asked, meta);
+}
+
+/**
+ * {@link answerGroups} over rows the criteria matched already, as a source that does not group
+ * handed them over. They are not judged again: that source read «today» on a clock of its own, and
+ * on this one some of them could be left out.
+ *
+ * @example
+ * foldGroups(everyRowOf(page), criteria().selection(["due", "<", dynamic.today()]).groupBy("state"), meta);
+ */
+export function foldGroups<T = AnyRecord>(
+  matching: readonly T[],
+  written: CriteriaFor<T>,
+  meta: Meta,
+  clock?: Clock,
+): Page<Bucket<T>> {
+  return groupsAnswered(matching, readGrouping(written, meta, clock), meta);
 }
 
 /**
@@ -281,7 +311,7 @@ export function answerPivot<T = AnyRecord>(
     group_by: [...axes.rows, ...axes.columns].map((one) => readLevel<T>(one)),
     ...(axes.measures && { measures: axes.measures }),
   };
-  refuseAsMemory(grouping, meta);
-  const { matching, zone } = read(rows, { ...plain(written), grouping }, meta, clock);
-  return pivotOf(matching, axes, zone, meta);
+  const { criteria, resolution } = readGrouping({ ...plain(written), grouping }, meta, clock);
+  const matching = filtered(rows, criteria.selection, meta, resolution);
+  return pivotOf(matching, axes, resolution.timeZone, meta);
 }

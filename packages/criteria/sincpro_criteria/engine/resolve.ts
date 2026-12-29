@@ -18,7 +18,7 @@ import type {
 } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria, UNITS } from "@sincpro/criteria/criteria/grammar";
 import type { Wall } from "@sincpro/criteria/engine/clock";
-import { instantOf, wallOf } from "@sincpro/criteria/engine/clock";
+import { instantOf, isUtcZone, midnightOf, wallOf } from "@sincpro/criteria/engine/clock";
 import {
   isCalendarDate,
   isInstant,
@@ -94,11 +94,11 @@ function pad(value: number, width = 2): string {
 }
 
 function daysIn(year: number, month: number): number {
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return midnightOf(year, month, 0).getUTCDate();
 }
 
 function plain(year: number, month: number, day: number): Wall {
-  const at = new Date(Date.UTC(year, month - 1, day));
+  const at = midnightOf(year, month - 1, day);
   return {
     year: at.getUTCFullYear(),
     month: at.getUTCMonth() + 1,
@@ -116,7 +116,7 @@ function dateOnly(wall: Wall): Wall {
 }
 
 function weekdayOf(wall: Wall): number {
-  return (new Date(Date.UTC(wall.year, wall.month - 1, wall.day)).getUTCDay() + 6) % 7;
+  return (midnightOf(wall.year, wall.month - 1, wall.day).getUTCDay() + 6) % 7;
 }
 
 /** A day moved by months and years first, a month end clamped, then by days and weeks. */
@@ -278,14 +278,19 @@ function asksAClock(value: unknown, type: FieldType | undefined): boolean {
 
 /**
  * A literal as a field of `type` holds it, on the clock of the resolution ({@link written}). A
- * moment that names no zone names its own day.
+ * moment asked of a date is the day it writes when it says no zone, and when the clock is UTC, the
+ * one there is when nobody said theirs.
  *
- *     "2026-01-10" over a date-time, in La Paz   ->  "2026-01-10T04:00:00.000Z"
- *     "2026-01-10T02:00:00Z" over a date, there  ->  "2026-01-09"
+ *     "2026-01-10" over a date-time, in La Paz       ->  "2026-01-10T04:00:00.000Z"
+ *     "2026-01-10T02:00:00Z" over a date, there      ->  "2026-01-09"
+ *     "2026-01-10T00:30:00+04:00" over a date, UTC   ->  "2026-01-10"
  */
 function onItsClock(value: Value, settled: Settled, type: FieldType | undefined): Value {
   if (!asksAClock(value, type)) return value;
-  return isWallTime(value) ? value.slice(0, 10) : written(dateRead(value), settled, type);
+  const isAsWritten = type === "date" && (isWallTime(value) || isUtcZone(settled.timeZone));
+  return isAsWritten && typeof value === "string"
+    ? value.slice(0, 10)
+    : written(dateRead(value), settled, type);
 }
 
 /** The `[start, end)` a period covers, in days of the timezone. */

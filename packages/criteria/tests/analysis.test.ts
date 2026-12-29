@@ -149,6 +149,19 @@ describe("numbers worked out from the ones that came back", () => {
     assert.equal(shown[2]!.measures?.share, 0.5);
   });
 
+  it("adds up amounts longer than a number holds, and is a number only at the end", () => {
+    const long = ["1000000000000000128", "-1000000000000000000"].map((total) => ({
+      field: "at",
+      value: total,
+      count: 1,
+      measures: { total },
+      criteria: {},
+    }));
+
+    const [, last] = derive(long, { running: cumulative("total") });
+    assert.equal(last!.measures?.running, 128);
+  });
+
   it("says how each period compares with the one before it", () => {
     const shown = derive(byMonth, { change: changeFromPrevious("total") });
 
@@ -270,6 +283,11 @@ describe("groups as the shape a chart takes", () => {
       "2026-Q3",
     ]);
     assert.deepEqual(periods("week", "2026-12-28", "2027-01-04"), ["2026-W53", "2027-W01"]);
+    assert.deepEqual(
+      periods("month", "0099-01-01", "0099-03-01"),
+      ["0099-01", "0099-02", "0099-03"],
+      "the year 99 is not 1999",
+    );
   });
 
   it("keeps every group that answered, the one with no date last", () => {
@@ -338,6 +356,26 @@ describe("a pivot as a grid", () => {
     const north = grid.rows.find((one) => one.label === "north")!;
     const march = grid.columns.findIndex((one) => one.label === "2026-03");
     assert.equal(north.cells[march]!.count, 0, "north sold nothing in March");
+  });
+
+  it("tells its keys apart as they are written: two texts of one instant are two rows", () => {
+    const cell = (at: string, count: number) => ({ row: [at], column: [], count });
+    const cells = [cell("2026-01-10T00:00:00Z", 1), cell("2026-01-09T20:00:00-04:00", 2)];
+    const written = {
+      rows: cells.map(({ row }) => row),
+      columns: [[]],
+      cells,
+      row_margin: cells,
+    };
+
+    const grid = asTable(written);
+    assert.deepEqual(
+      grid.rows.map((row) => [row.cells[0]!.count, row.margin?.count]),
+      [
+        [1, 1],
+        [2, 2],
+      ],
+    );
   });
 
   it("carries the margins the engine folded, and the grand total", () => {

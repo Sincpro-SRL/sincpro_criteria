@@ -1,6 +1,6 @@
 import type { AnyRecord, Criteria, Sort } from "@sincpro/criteria/criteria/grammar";
 import { parseOrder } from "@sincpro/criteria/criteria/order";
-import { isExact, sortedBy } from "@sincpro/criteria/engine/compare";
+import { comparingOf, sortedBy } from "@sincpro/criteria/engine/compare";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 
 /**
@@ -16,8 +16,11 @@ export function sortRows<T = AnyRecord>(
 ): T[] {
   let ordered = [...rows];
   for (const { field, descending } of [...sorts].reverse()) {
-    const exact = isExact(meta, field);
-    ordered = sortedBy(ordered, (row) => (row as AnyRecord)[field], { exact, descending });
+    const comparing = comparingOf(meta, field);
+    ordered = sortedBy(ordered, (row) => (row as AnyRecord)[field], {
+      comparing,
+      descending,
+    });
   }
   return ordered;
 }

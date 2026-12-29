@@ -4,10 +4,11 @@ import { isTriple, readFilter } from "@sincpro/criteria/criteria/filter";
 import type { AnyRecord, Operator, Value } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { fold } from "@sincpro/criteria/engine/accents";
+import type { Comparing } from "@sincpro/criteria/engine/compare";
 import {
   compareValues,
+  comparingOf,
   emptyList,
-  isExact,
   missing,
   sameValue,
 } from "@sincpro/criteria/engine/compare";
@@ -34,7 +35,7 @@ export function holds(
   actual: unknown,
   operator: Operator,
   value: Value,
-  exact = false,
+  comparing: Comparing = false,
 ): boolean {
   if (operator === "is null") return value ? missing(actual) : !missing(actual);
 
@@ -52,39 +53,43 @@ export function holds(
   }
 
   if (missing(actual)) return false;
-  if (operator === "in") return asList(value).some((one) => sameValue(actual, one, exact));
+  if (operator === "in")
+    return asList(value).some((one) => sameValue(actual, one, comparing));
   if (operator === "not in") {
-    return !asList(value).some((one) => sameValue(actual, one, exact));
+    return !asList(value).some((one) => sameValue(actual, one, comparing));
   }
   // Any other question about nothing has no answer, as in SQL.
   if (missing(value)) return false;
 
   switch (operator) {
     case "=":
-      return sameValue(actual, value, exact);
+      return sameValue(actual, value, comparing);
     case "!=":
-      return !sameValue(actual, value, exact);
+      return !sameValue(actual, value, comparing);
     case ">":
-      return compareValues(actual, value, exact) > 0;
+      return compareValues(actual, value, comparing) > 0;
     case ">=":
-      return compareValues(actual, value, exact) >= 0;
+      return compareValues(actual, value, comparing) >= 0;
     case "<":
-      return compareValues(actual, value, exact) < 0;
+      return compareValues(actual, value, comparing) < 0;
     case "<=":
-      return compareValues(actual, value, exact) <= 0;
+      return compareValues(actual, value, comparing) <= 0;
     case "between": {
       const [from, to] = asList(value);
       if (missing(from) || missing(to)) return false;
-      return compareValues(actual, from, exact) >= 0 && compareValues(actual, to, exact) <= 0;
+      return (
+        compareValues(actual, from, comparing) >= 0 &&
+        compareValues(actual, to, comparing) <= 0
+      );
     }
     case "like":
       return fold(String(actual)).includes(fold(String(value)));
     case "starts with":
       return fold(String(actual)).startsWith(fold(String(value)));
     case "contains":
-      return member(actual, value);
+      return member(actual, value, comparing);
     case "not contains":
-      return !member(actual, value);
+      return !member(actual, value, comparing);
     default:
       throw new InvalidCriteria(`no in-memory evaluation for operator '${operator}'`);
   }
@@ -113,9 +118,9 @@ function answers<T>(record: T, filter: Filter<T>, meta?: Meta): boolean {
   if ("negate" in filter) return !answers(record, filter.negate, meta);
   if ("through" in filter) {
     // Some record the relation holds answers the selection — none held, none does.
-    const definition = meta?.fields[filter.through]?.definition ?? undefined;
-    return recordsIn((record as AnyRecord)[filter.through]).some((one) =>
-      answers(one as AnyRecord, filter.selection, definition),
+    const relation = meta?.fields[filter.through];
+    return recordsIn((record as AnyRecord)[filter.through], relation).some((one) =>
+      answers(one as AnyRecord, filter.selection, relation?.definition ?? undefined),
     );
   }
   return holdsOver(record as AnyRecord, filter.field, filter.operator, filter.value, meta);
@@ -134,7 +139,7 @@ function holdsOver(
     // A column against a column that holds nothing is not true and not false, as in SQL.
     if (missing(compared)) return false;
   }
-  return holds(record[field], operator, compared, isExact(meta, field));
+  return holds(record[field], operator, compared, comparingOf(meta, field));
 }
 
 /**
@@ -191,8 +196,8 @@ function asList(value: Value): Value[] {
 }
 
 /** `contains` asks about one member: of a list, or of a text. */
-function member(actual: unknown, value: Value): boolean {
-  if (Array.isArray(actual)) return actual.some((one) => sameValue(one, value));
+function member(actual: unknown, value: Value, comparing: Comparing): boolean {
+  if (Array.isArray(actual)) return actual.some((one) => sameValue(one, value, comparing));
   if (typeof actual === "string") return actual.includes(String(value));
   return false;
 }

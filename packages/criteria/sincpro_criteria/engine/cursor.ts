@@ -2,7 +2,13 @@ import { decodeBase64Url, encodeBase64Url } from "@sincpro/criteria/criteria/bas
 import type { AnyRecord, Sort } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { formatOrder } from "@sincpro/criteria/criteria/order";
-import { isExact, missing, placeValues, sameValue } from "@sincpro/criteria/engine/compare";
+import {
+  comparingOf,
+  missing,
+  placeValues,
+  sameValue,
+} from "@sincpro/criteria/engine/compare";
+import { readInstant } from "@sincpro/criteria/engine/temporal";
 import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
 
 const DATETIME_TAG = "__dt__";
@@ -98,11 +104,11 @@ export function beyond<T = AnyRecord>(
   for (const [at, sort] of sorts.entries()) {
     const mine = (record as AnyRecord)[sort.field];
     const theirs = keys.keys[at];
-    const exact = isExact(meta, sort.field);
+    const comparing = comparingOf(meta, sort.field);
     // A key that travelled as JSON holds `null` where the row may hold `undefined`: both are no
     // value, and a tie, so the next sort decides.
-    if (sameValue(mine, theirs, exact) || (missing(mine) && missing(theirs))) continue;
-    const side = placeValues(mine, theirs, exact);
+    if (sameValue(mine, theirs, comparing) || (missing(mine) && missing(theirs))) continue;
+    const side = placeValues(mine, theirs, comparing);
     return sort.descending ? side < 0 : side > 0;
   }
   return false;
@@ -111,7 +117,11 @@ export function beyond<T = AnyRecord>(
 function untagged(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   const tags = value as Record<string, string>;
-  if (DATETIME_TAG in tags) return new Date(tags[DATETIME_TAG]!);
+  if (DATETIME_TAG in tags) {
+    const at = readInstant(tags[DATETIME_TAG]);
+    if (at !== undefined) return at;
+    throw new InvalidCriteria(`cursor is not readable: no date in ${JSON.stringify(value)}`);
+  }
   // A date and a decimal are tagged by the engine and read back as what they are on this
   // side: a date with no time is still a date, and a decimal that became a float would move
   // the page boundary, so it stays the text the engine wrote.

@@ -88,17 +88,22 @@ export function rank<T = AnyRecord>(): Derivation<T> {
   return (_bucket, _level, at) => at + 1;
 }
 
+/** One measure of a group as it came, with an empty one reading as zero. */
+function amountOf<T>(bucket: Bucket<T>, measure: string): unknown {
+  return measure === "count" ? bucket.count : (bucket.measures?.[measure] ?? 0);
+}
+
 /** One measure of a group as a number, with an empty one reading as zero. */
 export function numberOf<T>(bucket: Bucket<T>, measure: string): number {
-  if (measure === "count") return bucket.count;
-  const value = bucket.measures?.[measure];
-  return value === null || value === undefined ? 0 : Number(value);
+  return Number(amountOf(bucket, measure));
 }
 
 /** One measure of several groups added up, digit by digit: `0.1` and `0.2` are `0.3`. */
 function totalOf<T>(level: readonly Bucket<T>[], measure: string): number {
-  const amounts = level.map((one) => numberOf(one, measure));
+  const amounts = level.map((one) => amountOf(one, measure));
   const exact = amounts.map(readDecimal).filter((one) => one !== undefined);
-  if (exact.length < amounts.length) return amounts.reduce((total, one) => total + one, 0);
+  if (exact.length < amounts.length) {
+    return amounts.reduce<number>((total, one) => total + Number(one), 0);
+  }
   return exact.length === 0 ? 0 : Number(decimalText(exact.reduce(plus)));
 }

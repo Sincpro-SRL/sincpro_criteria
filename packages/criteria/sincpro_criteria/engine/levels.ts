@@ -1,5 +1,5 @@
-import type { AnyRecord, Level } from "@sincpro/criteria/criteria/grammar";
-import { isExact, keyOf, sortedBy } from "@sincpro/criteria/engine/compare";
+import type { AnyRecord, Grain, Level } from "@sincpro/criteria/criteria/grammar";
+import { comparingOf, keyOf, sortedBy } from "@sincpro/criteria/engine/compare";
 import { cutTo, partOf } from "@sincpro/criteria/engine/grain";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 
@@ -9,12 +9,15 @@ export interface Split<T> {
   rows: T[];
 }
 
+/** How long a text writes a date to its minute, before the zone it may say: `2026-03-01T02:00`. */
+const TO_THE_MINUTE = 16;
+
 /**
  * The group a row falls in at a level: the value of its field, or the date in it cut to the unit of
  * time or the part the level asks for. A row with no value is in the empty group, `null`.
  *
- * Only a date-time moves onto `zone`: a day is the same one everywhere, and a text that writes a
- * date names no instant.
+ * Only a date-time moves onto `zone`: a day is the same one everywhere, and a text names no instant —
+ * it is cut by the date it writes, whatever zone it says.
  */
 function groupOf<T>(
   row: T,
@@ -23,15 +26,19 @@ function groupOf<T>(
   zone: string | undefined,
 ): unknown {
   const raw = (row as AnyRecord)[level.field];
+  if (level.grain == null && level.part == null) return raw ?? null;
   const type = meta?.fields[level.field]?.type;
-  const clock = type === "date" || type === "text" ? undefined : zone;
-  if (level.part != null) return partOf(raw, level.part, clock);
-  return (level.grain == null ? raw : cutTo(raw, level.grain, clock)) ?? null;
+  const isText = type === "text" && typeof raw === "string";
+  const written = isText ? raw.slice(0, TO_THE_MINUTE) : raw;
+  const clock = type === "date" || isText ? undefined : zone;
+  if (level.part != null) return partOf(written, level.part, clock);
+  return cutTo(written, level.grain as Grain, clock) ?? null;
 }
 
 /**
  * The rows split by every level at once, as a `GROUP BY` over them all: each group once, in the
- * order its first row came, and its rows in the order they came.
+ * order its first row came, and its rows in the order they came. Two ways of writing one value,
+ * `"10.0"` and `"10.00"`, are the first that came, in every group.
  *
  *     splitBy(rows, [{ field: "encoding" }, { field: "registered_at", grain: "month" }], …)
  *         ->  [{ path: ["utf-8", "2026-01"], rows: […] }, { path: ["latin-1", "2026-02"], rows: […] }]
@@ -42,14 +49,24 @@ export function splitBy<T>(
   meta: Meta | undefined,
   zone: string | undefined,
 ): Split<T>[] {
-  const exact = levels.map((level) => isExact(meta, level.field));
+  const comparing = levels.map((level) => comparingOf(meta, level.field));
+  const first = levels.map(() => new Map<string, unknown>());
   const held = new Map<string, Split<T>>();
   for (const row of rows) {
-    const path = levels.map((level) => groupOf(row, level, meta, zone));
-    const key = path.map((value, at) => keyOf(value, exact[at])).join("\u0000");
-    const group = held.get(key);
-    if (group === undefined) held.set(key, { path, rows: [row] });
-    else group.rows.push(row);
+    const values = levels.map((level) => groupOf(row, level, meta, zone));
+    const keys = values.map((value, at) => keyOf(value, comparing[at]));
+    const group = held.get(JSON.stringify(keys));
+    if (group !== undefined) {
+      group.rows.push(row);
+      continue;
+    }
+    for (const [at, key] of keys.entries()) {
+      if (!first[at]!.has(key)) first[at]!.set(key, values[at]);
+    }
+    held.set(JSON.stringify(keys), {
+      path: keys.map((key, at) => first[at]!.get(key)),
+      rows: [row],
+    });
   }
   return [...held.values()];
 }
@@ -63,8 +80,8 @@ export function inOrderOf<T>(
 ): Split<T>[] {
   let ordered = [...groups];
   for (const [at, { field }] of [...levels.entries()].reverse()) {
-    const exact = isExact(meta, field);
-    ordered = sortedBy(ordered, ({ path }) => path[at], { exact, empty });
+    const comparing = comparingOf(meta, field);
+    ordered = sortedBy(ordered, ({ path }) => path[at], { comparing, empty });
   }
   return ordered;
 }

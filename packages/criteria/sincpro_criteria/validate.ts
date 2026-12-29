@@ -140,7 +140,7 @@ function readEach(members: readonly Value[], field: FieldMeta): Value[] | undefi
 
 /**
  * The condition's value in the type its column compares against, or `undefined` when it will
- * not read.
+ * not read. A dynamic one goes as it is: what it holds is read when the filter runs.
  *
  * 1. `is null` is the exception: its value is the question asked, not the field's type.
  * 2. Compared with nothing, `=` asks for the records without a value and `!=` for the ones with
@@ -153,14 +153,13 @@ function readEach(members: readonly Value[], field: FieldMeta): Value[] | undefi
  */
 function readValueOf(condition: Condition, field: FieldMeta): Value | undefined {
   const { operator, value } = condition;
+  if (isDynamic(value)) return value;
   if (operator === "is null") {
     if (typeof value === "string") return TRUTHY.includes(value.toLowerCase());
     return !emptyList(value) && Boolean(value);
   }
   if (missing(value) && (operator === "=" || operator === "!=")) return null;
   if (operator === "between") {
-    // A period is a range already.
-    if (isDynamic(value)) return value;
     return Array.isArray(value) && value.length === 2 ? readEach(value, field) : undefined;
   }
   if (operator === "in" || operator === "not in") {

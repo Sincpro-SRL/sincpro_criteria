@@ -1,6 +1,12 @@
 import type { Grain, Part } from "@sincpro/criteria/criteria/grammar";
 import type { Wall } from "@sincpro/criteria/engine/clock";
-import { instantOf, isUtcZone, wallOf } from "@sincpro/criteria/engine/clock";
+import {
+  asUtcMs,
+  instantOf,
+  isUtcZone,
+  midnightOf,
+  wallOf,
+} from "@sincpro/criteria/engine/clock";
 import { isCalendarDate, readInstant } from "@sincpro/criteria/engine/temporal";
 
 /**
@@ -22,16 +28,17 @@ export function cutTo(value: unknown, grain: Grain, zone?: string): unknown {
 
 /** The text of the unit a wall clock falls in, as the engine writes it: `"2026-Q1"`. */
 function labelOf(clock: Date, grain: Grain): string {
+  const year = pad(clock.getUTCFullYear(), 4);
   switch (grain) {
     case "year":
-      return String(clock.getUTCFullYear());
+      return year;
     case "month":
-      return `${clock.getUTCFullYear()}-${pad(clock.getUTCMonth() + 1)}`;
+      return `${year}-${pad(clock.getUTCMonth() + 1)}`;
     case "quarter":
-      return `${clock.getUTCFullYear()}-Q${Math.floor(clock.getUTCMonth() / 3) + 1}`;
+      return `${year}-Q${Math.floor(clock.getUTCMonth() / 3) + 1}`;
     case "week": {
-      const [year, week] = isoWeek(clock);
-      return `${year}-W${pad(week)}`;
+      const [ofYear, week] = isoWeek(clock);
+      return `${pad(ofYear, 4)}-W${pad(week)}`;
     }
     case "day":
       return clock.toISOString().slice(0, 10);
@@ -115,17 +122,19 @@ const WRITTEN: Record<Grain, RegExp> = {
   day: /^(\d{4}-\d{2}-\d{2})$/,
 };
 
-/** The first day of the unit a label names, as a wall read as UTC: `"2026-Q3"` is 1 July 2026. */
+/** The first day of the unit a label names, as a wall read as UTC: `"2026-Q3"` is 1 July 2026, and
+ *  `"2026-13"` names none. */
 function firstDayOf(label: string, grain: Grain): Date | undefined {
   const [, named, unit] = WRITTEN[grain].exec(label) ?? [];
   if (named === undefined || grain === "day") return readInstant(named);
   const year = Number(named);
   const at = Number(unit ?? 1) - 1;
-  if (grain !== "week") return new Date(Date.UTC(year, grain === "quarter" ? at * 3 : at, 1));
   // The 4th of January is in the first week of its year, always.
-  const monday = startOf(new Date(Date.UTC(year, 0, 4)), "week");
-  monday.setUTCDate(monday.getUTCDate() + at * 7);
-  return monday;
+  const first =
+    grain === "week"
+      ? startOf(midnightOf(year, 0, 4 + at * 7), "week")
+      : midnightOf(year, grain === "quarter" ? at * 3 : at);
+  return labelOf(first, grain) === label ? first : undefined;
 }
 
 /**
@@ -179,18 +188,7 @@ export function periodsOf(from: Date, until: Date, grain: Grain): string[] {
  */
 export function onClock(at: Date, zone?: string): Date {
   if (zone === undefined || isUtcZone(zone)) return at;
-  const wall = wallOf(at, zone);
-  return new Date(
-    Date.UTC(
-      wall.year,
-      wall.month - 1,
-      wall.day,
-      wall.hour,
-      wall.minute,
-      wall.second,
-      wall.ms,
-    ),
-  );
+  return new Date(asUtcMs(wallOf(at, zone)));
 }
 
 /** A date-time moves onto `zone`; a calendar date, and UTC, stay where they are. */
@@ -218,20 +216,18 @@ function startOf(at: Date, grain: Grain): Date {
   const year = at.getUTCFullYear();
   switch (grain) {
     case "year":
-      return new Date(Date.UTC(year, 0, 1));
+      return midnightOf(year, 0);
     case "month":
-      return new Date(Date.UTC(year, at.getUTCMonth(), 1));
+      return midnightOf(year, at.getUTCMonth());
     case "quarter":
-      return new Date(Date.UTC(year, Math.floor(at.getUTCMonth() / 3) * 3, 1));
+      return midnightOf(year, Math.floor(at.getUTCMonth() / 3) * 3);
     case "week": {
-      const day = new Date(Date.UTC(year, at.getUTCMonth(), at.getUTCDate()));
       // ISO weeks start on Monday, and `getUTCDay()` calls Sunday 0.
-      const weekday = (day.getUTCDay() + 6) % 7;
-      day.setUTCDate(day.getUTCDate() - weekday);
-      return day;
+      const weekday = (at.getUTCDay() + 6) % 7;
+      return midnightOf(year, at.getUTCMonth(), at.getUTCDate() - weekday);
     }
     case "day":
-      return new Date(Date.UTC(year, at.getUTCMonth(), at.getUTCDate()));
+      return midnightOf(year, at.getUTCMonth(), at.getUTCDate());
   }
 }
 
@@ -266,18 +262,18 @@ function next(from: Date, grain: Grain): Date {
  */
 function isoWeek(at: Date): [number, number] {
   const thursday = thursdayOf(at);
-  const firstThursday = thursdayOf(new Date(Date.UTC(thursday.getUTCFullYear(), 0, 4)));
+  const firstThursday = thursdayOf(midnightOf(thursday.getUTCFullYear(), 0, 4));
   const week = 1 + Math.round((thursday.getTime() - firstThursday.getTime()) / 604800000);
   return [thursday.getUTCFullYear(), week];
 }
 
 /** The Thursday of the week a date falls in, with Monday as the first day. */
 function thursdayOf(at: Date): Date {
-  const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
-  day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7) + 3);
+  const day = startOf(at, "week");
+  day.setUTCDate(day.getUTCDate() + 3);
   return day;
 }
 
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
+function pad(value: number, width = 2): string {
+  return String(value).padStart(width, "0");
 }

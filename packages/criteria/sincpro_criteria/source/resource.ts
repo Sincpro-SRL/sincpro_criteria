@@ -2,13 +2,14 @@ import type { CriteriaFor } from "@sincpro/criteria/criteria/builder";
 import { plain } from "@sincpro/criteria/criteria/builder";
 import type { AnyRecord, Criteria } from "@sincpro/criteria/criteria/grammar";
 import type { Clock } from "@sincpro/criteria/engine/answer";
+import { answerPivot, foldGroups } from "@sincpro/criteria/engine/answer";
 import { DEFAULT_LIMIT } from "@sincpro/criteria/engine/paginate";
 import type { Axes } from "@sincpro/criteria/engine/pivot";
+import { describeRows } from "@sincpro/criteria/meta/describe";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 import type { Bucket, Page, Pivot } from "@sincpro/criteria/page/page";
 import { Buckets, type BucketsOptions } from "@sincpro/criteria/reading/buckets";
 import { Reading, type ReadingOptions } from "@sincpro/criteria/reading/reading";
-import { fromRows } from "@sincpro/criteria/source/rows";
 import type { Source } from "@sincpro/criteria/source/source";
 
 /** How a resource treats what its source does not answer. */
@@ -114,11 +115,12 @@ export function resource<T = AnyRecord>(
     ceiling: options.localCeiling ?? 10000,
   };
 
-  /**
-   * The rows a criteria matches as a source of their own, which groups. They are asked for whole: a
-   * mask could leave out the fields they are grouped by.
-   */
-  async function gathered(criteria: Criteria<T>, signal?: AbortSignal): Promise<Source<T>> {
+  /** Every row a criteria matches, and their model. They are asked for whole: a mask could leave
+   *  out the fields they are grouped by. */
+  async function gathered(
+    criteria: Criteria<T>,
+    signal?: AbortSignal,
+  ): Promise<{ rows: T[]; meta: Meta }> {
     const rows: T[] = [];
     let meta: Meta | null = null;
     const { selection, archived } = criteria;
@@ -138,7 +140,7 @@ export function resource<T = AnyRecord>(
         );
       }
     }
-    return fromRows<T>(rows, { ...(meta && { meta }), clock: options.clock });
+    return { rows, meta: meta ?? describeRows(rows) };
   }
 
   const resolved: Source<T> = {
@@ -149,7 +151,8 @@ export function resource<T = AnyRecord>(
         ? (criteria, signal) => source.group!(criteria, signal)
         : options.groupLocally
           ? async (criteria, signal) => {
-              return (await gathered(criteria, signal)).group!(criteria);
+              const { rows, meta } = await gathered(criteria, signal);
+              return foldGroups(rows, criteria, meta, options.clock);
             }
           : undefined,
 
@@ -158,7 +161,11 @@ export function resource<T = AnyRecord>(
         ? (criteria, axes, signal) => source.pivot!(criteria, axes, signal)
         : options.groupLocally
           ? async (criteria, axes, signal) => {
-              return (await gathered(criteria, signal)).pivot!(criteria, axes);
+              const { rows, meta } = await gathered(criteria, signal);
+              // The rows match already, on the clock of the source: nothing is left to filter.
+              const crossed = { ...criteria };
+              delete crossed.selection;
+              return answerPivot(rows, crossed, axes, meta, options.clock);
             }
           : undefined,
 
