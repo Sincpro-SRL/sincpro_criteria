@@ -18,8 +18,9 @@ export interface Axes<T = AnyRecord> {
  * A pivot over rows already filtered — whoever holds the criteria applies it first, the same
  * way a grouping receives the rows it is going to split.
  *
- * `rows` and `columns` hold every key that appeared, in the order of their values and the empty one
- * last, so a client renders the grid without scanning the cells; `cells` holds only the
+ * `rows` and `columns` hold every key that appeared, in the order of their values — a choice where
+ * the model declares it — and the empty one last, so a client renders the grid without scanning the
+ * cells; `cells` holds only the
  * crossings that have rows, because a pivot is mostly holes. The margins are folded from the
  * rows and never added up from the cells: an average of averages is not an average.
  *
@@ -50,7 +51,7 @@ export function pivotOf<T = AnyRecord>(
   const cellsOf = (byRow: Level<T>[], byColumn: Level<T>[]): PivotCell[] => {
     const levels = [...byRow, ...byColumn];
     const groups = splitBy(rows, levels, meta, zone);
-    return inOrderOf(groups, levels, meta, "last").map(({ path, rows: mine }) => ({
+    return inOrderOf(groups, levels, meta, "groups").map(({ path, rows: mine }) => ({
       row: path.slice(0, byRow.length),
       column: path.slice(byRow.length),
       count: mine.length,

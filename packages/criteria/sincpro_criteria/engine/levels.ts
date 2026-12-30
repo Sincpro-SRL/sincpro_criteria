@@ -78,17 +78,29 @@ export function splitBy<T>(
   return [...held.values()];
 }
 
-/** The groups in the order of their values, level by level, the empty one at the end `empty` says. */
+/**
+ * The groups in the order of their values, level by level.
+ *
+ * As `"groups"` — the axes of a pivot — they come as the groups of a level do: a choice where the
+ * model declares it, and the empty one last. As `"rows"`, what is listed beside the groups, they
+ * come by the value itself, the empty one first.
+ */
 export function inOrderOf<T>(
   groups: readonly Split<T>[],
   levels: readonly Level<T>[],
   meta: Meta | undefined,
-  empty: "first" | "last",
+  as: "groups" | "rows",
 ): Split<T>[] {
   let ordered = [...groups];
   for (const [at, { field }] of [...levels.entries()].reverse()) {
     const comparing = comparingOf(meta, field);
-    ordered = sortedBy(ordered, ({ path }) => path[at], { comparing, empty });
+    ordered = sortedBy(
+      ordered,
+      ({ path }) => path[at],
+      as === "groups"
+        ? { comparing, empty: "last", choices: meta?.fields[field]?.choices }
+        : { comparing, empty: "first" },
+    );
   }
   return ordered;
 }

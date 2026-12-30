@@ -124,7 +124,8 @@ function refuseMeasures<T>(grouping: Grouping<T>, meta: Meta): void {
  * Context: the value sort runs first even when an order is asked, so a tie on `count` or on a
  * measure always falls the same way and a page of groups is the same page every time.
  *
- * 1. By the group's own value — numbers as numbers, text as text, empty last.
+ * 1. By the group's own value — a choice where the model declares it, numbers as numbers, text as
+ *    text, empty last.
  * 2. One stable sort per key of the grouping's order, from the last to the first, so the first
  *    key wins: `count` or a measure, no number placed as a row's `NULL` is; or this level's own
  *    field, by the place step 1 gave it. A key that names another level is that level's to apply.
@@ -140,7 +141,8 @@ function ordered<T>(
 ): Folded<T>[] {
   const comparing = comparingOf(meta, level.field);
   const answered = describeMeasures(grouping, meta);
-  let sorted = sortedBy(groups, ({ value }) => value, { comparing, empty: "last" });
+  const choices = meta.fields[level.field]?.choices;
+  let sorted = sortedBy(groups, ({ value }) => value, { comparing, empty: "last", choices });
   const place = new Map(sorted.map((group, position) => [group, position]));
   const numberOf = (group: Folded<T>, name: string): unknown =>
     name === GROUP_COUNT ? group.rows.length : group.measures[name];
@@ -462,7 +464,7 @@ export function firstOfEachGroup<T = AnyRecord>(
   const answered = paged(first, grouping as Grouping).flatMap((group) =>
     deepestIn(group, [], grouping, criteria, rest, meta, zone),
   );
-  return inOrderOf(answered, [level, ...rest], meta, "first").flatMap((group) =>
+  return inOrderOf(answered, [level, ...rest], meta, "rows").flatMap((group) =>
     group.rows.slice(0, limit),
   );
 }

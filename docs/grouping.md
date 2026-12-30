@@ -284,6 +284,10 @@ A criteria carries **two of each**, and the nesting says which is which:
 | from where    | `.cursor(token)` · `.offset(n)` | `.offsetGroups(n)`      |
 | in what order | `.order("-registered_at")`      | `.orderGroups("-rows")` |
 
+With no order asked the groups come by their own value: a **choice where the model declares it**
+(`meta.fields[x].choices` — `open`, `paid`, `cancelled`), a number as a number, a text as a text, and
+the empty group last. The axes of a pivot do the same.
+
 Grouping, the rows' order and page decide **which rows each bucket of the deepest level
 shows first** — its `ids` and its own `cursor`; a bucket above another shows the groups below
 it, not rows. The groups have no cursor on purpose: a cursor names a row, and a group is a

@@ -590,13 +590,13 @@ describe("grouping", () => {
     assert.deepEqual(
       page.rows.map((one) => [one.value, one.count, one.measures?.total]),
       [
-        ["latin-1", 2, 750],
         ["utf-8", 3, 10500],
+        ["latin-1", 2, 750],
       ],
     );
 
     // Opening a bucket is a plain read with the criteria it came with.
-    const opened = answer(rows, page.rows[0]!.criteria, datasetMeta);
+    const opened = answer(rows, page.rows[1]!.criteria, datasetMeta);
     assert.deepEqual(ids(opened), ["d5", "d3"]);
   });
 
@@ -696,11 +696,12 @@ describe("grouping, as sincpro_framework answers it", () => {
     const page = answerGroups(rows, byProducer.limitGroups(1), datasetMeta);
     assert.deepEqual(
       page.rows.map((one) => one.value),
-      ["latin-1"],
+      ["utf-8"],
+      "the first the model declares",
     );
     assert.deepEqual(
       page.rows[0]!.groups?.map((one) => one.value),
-      ["p1", "p2"],
+      ["p1", "p2", null],
       "a page of one group is not a page of one producer",
     );
   });
@@ -737,11 +738,11 @@ describe("grouping, as sincpro_framework answers it", () => {
     const page = answerGroups(rows, byProducer.orderGroups("-producer_id"), datasetMeta);
     assert.deepEqual(
       page.rows.map((one) => one.value),
-      ["latin-1", "utf-8"],
+      ["utf-8", "latin-1"],
       "the encodings are not ordered by the producer",
     );
     assert.deepEqual(
-      page.rows[1]!.groups?.map((one) => one.value),
+      page.rows[0]!.groups?.map((one) => one.value),
       [null, "p2", "p1"],
       "the producers, descending — the empty one was last ascending",
     );
@@ -955,6 +956,20 @@ describe("a pivot", () => {
     assert.deepEqual(pivot.rows, [[3]], "a day is no instant: it stays in March");
     assert.deepEqual(pivot.columns, [["2025"], ["2026"]]);
     assert.equal(pivot.total?.measures?.paid, "0.30");
+  });
+
+  it("places the choices of an axis as the model declares them, and any other value after", () => {
+    const priority = {
+      ...datasetMeta.fields["encoding"]!,
+      choices: ["low", "high", "urgent"],
+    };
+    const pivot = pivotOf(
+      ["urgent", null, "gone", "high", "low"].map((one) => ({ priority: one })),
+      { rows: ["priority"], columns: [] },
+      undefined,
+      { ...datasetMeta, fields: { priority } },
+    );
+    assert.deepEqual(pivot.rows, [["low"], ["high"], ["urgent"], ["gone"], [null]]);
   });
 
   it("cuts a column on the caller's clock", () => {
