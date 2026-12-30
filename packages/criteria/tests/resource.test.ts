@@ -100,8 +100,8 @@ describe("a source is one function", () => {
     assert.deepEqual(
       page.rows.map((one) => [one.value, one.count]),
       [
-        ["latin-1", 2],
         ["utf-8", 3],
+        ["latin-1", 2],
       ],
     );
   });
@@ -123,8 +123,8 @@ describe("a source is one function", () => {
     assert.deepEqual(
       page.rows.map((one) => [one.value, one.count, one.measures?.total, one.ids]),
       [
-        ["latin-1", 1, 700, ["d5"]],
         ["utf-8", 3, 10500, ["d4"]],
+        ["latin-1", 1, 700, ["d5"]],
       ],
       "neither the mask nor the page of the rows reaches what is folded",
     );
@@ -236,15 +236,15 @@ describe("a level of buckets", () => {
 
     assert.deepEqual(
       tree.buckets.map((one) => one.value),
-      ["latin-1", "utf-8"],
+      ["utf-8", "latin-1"],
     );
 
     // Opening a bucket is a reading over the criteria the bucket carries.
-    const inside = tree.open(tree.buckets[1]!);
+    const inside = tree.open(tree.buckets[0]!);
     await inside.load();
     assert.deepEqual(inside.rows.map((one) => one.dataset_id).sort(), ["d1", "d2", "d4"]);
 
-    const months = tree.drill(tree.buckets[1]!, ["registered_at", "month"]);
+    const months = tree.drill(tree.buckets[0]!, ["registered_at", "month"]);
     await months.load();
     assert.deepEqual(
       months.buckets.map((one) => [one.value, one.count]),
@@ -477,7 +477,7 @@ describe("a level of buckets born with the groups read on the server", () => {
     assert.equal(asked, 0);
     assert.deepEqual(
       tree.buckets.map((one) => one.value),
-      ["latin-1", "utf-8"],
+      ["utf-8", "latin-1"],
     );
 
     await tree.load();

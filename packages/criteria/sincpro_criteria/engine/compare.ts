@@ -170,6 +170,10 @@ export interface Placing {
 
   /** Where an item without a value goes ascending; descending, it is the other end. */
   empty?: "first" | "last";
+
+  /** The choices the model declares for the field: each goes where it is declared, and a value that
+   *  is none of them after them all. */
+  choices?: readonly unknown[] | undefined;
 }
 
 /**
@@ -185,9 +189,14 @@ export interface Placing {
 export function sortedBy<Item>(
   items: readonly Item[],
   valueOf: (item: Item) => unknown,
-  { comparing = false, descending = false, empty = "first" }: Placing = {},
+  { comparing = false, descending = false, empty = "first", choices = [] }: Placing = {},
 ): Item[] {
-  const read = items.map((item) => ({ item, by: comparable(valueOf(item), comparing) }));
+  const declared = new Map(choices.map((choice, position) => [choice, position]));
+  const read = items.map((item) => {
+    const value = valueOf(item);
+    const place = declared.get(value) ?? declared.size;
+    return { item, by: comparable(value, comparing), place };
+  });
   const emptySide = empty === "first" ? -1 : 1;
   read.sort((mine, theirs) => {
     const isEmpty = missing(mine.by.value);
@@ -195,7 +204,7 @@ export function sortedBy<Item>(
     const side =
       isEmpty || isOtherEmpty
         ? emptySide * (Number(isEmpty) - Number(isOtherEmpty))
-        : compared(mine.by, theirs.by);
+        : mine.place - theirs.place || compared(mine.by, theirs.by);
     return descending ? -side : side;
   });
   return read.map(({ item }) => item);
