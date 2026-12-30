@@ -333,8 +333,9 @@ function itemOf(
 }
 
 /**
- * One condition with its dynamic values read; a period becomes the two bounds it stands for, and a
- * day asked of a date-time the whole of it ({@link wholeDays}).
+ * One condition with its dynamic values read; a period becomes the two bounds it stands for. A day
+ * asked of a date-time stays the day it is: which of its instants is asked, its operator says
+ * ({@link wholeDays}).
  */
 function resolved(
   condition: Condition,
@@ -357,15 +358,11 @@ function resolved(
       ],
     };
   }
-  // A day is read as the day it is, not as an instant of it: which one depends on the operator.
   const asked = type === "datetime" ? undefined : type;
-  const read: Condition = {
-    ...condition,
-    value: Array.isArray(value)
-      ? value.map((one) => itemOf(one, field, settled, asked))
-      : itemOf(value, field, settled, asked),
-  };
-  return type === "datetime" ? wholeDays(read, settled.timeZone) : read;
+  const read = Array.isArray(value)
+    ? value.map((one) => itemOf(one, field, settled, asked))
+    : itemOf(value, field, settled, asked);
+  return { ...condition, value: read };
 }
 
 /**
@@ -404,26 +401,56 @@ export function hasDynamicValues<T = AnyRecord>(
   return expression !== undefined && readsBeforeTheRow(expression);
 }
 
-/** The same tree with each condition read, the fields described by the model of its own record. */
+/** The same tree with each condition read by the type of its field, as the model of its own record
+ *  describes it. */
 function rebuilt(
   expression: Expression,
-  settled: Settled,
   meta: Meta | undefined,
+  read: (condition: Condition, type: FieldType | undefined) => Expression,
 ): Expression {
-  const inner = (part: Expression): Expression => rebuilt(part, settled, meta);
-  if ("field" in expression) {
-    return resolved(expression, settled, meta?.fields[expression.field]?.type);
-  }
+  const inner = (part: Expression): Expression => rebuilt(part, meta, read);
+  if ("field" in expression) return read(expression, meta?.fields[expression.field]?.type);
   if (isAll(expression)) return { all: expression.all.map(inner) };
   if (isAny(expression)) return { any: expression.any.map(inner) };
   if ("through" in expression) {
     const related = meta?.fields[expression.through]?.definition ?? undefined;
     return {
       through: expression.through,
-      selection: rebuilt(expression.selection, settled, related),
+      selection: rebuilt(expression.selection, related, read),
     };
   }
   return { negate: inner(expression.negate) };
+}
+
+/**
+ * The same filter with its dynamic values read and its days still days: what the model is asked
+ * whether it can answer, before {@link withWholeDays} writes a day as its two instants.
+ *
+ * @throws {InvalidCriteria} when a value cannot be read.
+ */
+export function withValuesRead<T = AnyRecord>(
+  expression: Expression<T> | undefined,
+  resolution: ResolutionContext,
+  meta: Meta | undefined,
+): Expression<T> | undefined {
+  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
+  const settled = settle(resolution);
+  return rebuilt(expression as Expression, meta, (condition, type) =>
+    resolved(condition, settled, type),
+  ) as Expression<T>;
+}
+
+/** The same filter with each day asked of a date-time whole, on the clock of the resolution. */
+export function withWholeDays<T = AnyRecord>(
+  expression: Expression<T> | undefined,
+  resolution: ResolutionContext,
+  meta: Meta | undefined,
+): Expression<T> | undefined {
+  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
+  const { timeZone } = settle(resolution);
+  return rebuilt(expression as Expression, meta, (condition, type) =>
+    type === "datetime" ? wholeDays(condition, timeZone) : condition,
+  ) as Expression<T>;
 }
 
 /**
@@ -455,6 +482,5 @@ export function resolve<T = AnyRecord>(
   resolution: ResolutionContext = {},
   meta?: Meta,
 ): Expression<T> | undefined {
-  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
-  return rebuilt(expression as Expression, settle(resolution), meta) as Expression<T>;
+  return withWholeDays(withValuesRead(expression, resolution, meta), resolution, meta);
 }

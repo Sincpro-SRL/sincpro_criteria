@@ -1,5 +1,6 @@
 import type { Condition, Expression, Value } from "@sincpro/criteria/criteria/grammar";
 import { instantOf, midnightOf, wallOf } from "@sincpro/criteria/engine/clock";
+import { missing } from "@sincpro/criteria/engine/compare";
 import { isCalendarDate, isInstant } from "@sincpro/criteria/engine/temporal";
 
 /** The last instant an ISO text of four-digit years writes: where the last day there is ends. */
@@ -31,6 +32,8 @@ function startOf(day: string, timeZone: string, after = 0): string {
  *     in [day, moment]      ->  = day, or = moment
  *     not in [day, moment]  ->  != day, and != moment
  *
+ * Nothing is no member of a list.
+ *
  * Context: a person who asks for «until the 31st» counts what happened that night. It is
  * sincpro_framework's `whole_days`, and both answer `tests/criteria-answers.json`.
  */
@@ -50,15 +53,12 @@ export function wholeDays(condition: Condition, timeZone: string): Expression {
       ],
     };
   }
-  if (operator === "in") {
-    return {
-      any: listed.map((one) => wholeDays({ field, operator: "=", value: one }, timeZone)),
-    };
-  }
-  if (operator === "not in") {
-    return {
-      all: listed.map((one) => wholeDays({ field, operator: "!=", value: one }, timeZone)),
-    };
+  if (operator === "in" || operator === "not in") {
+    const over = operator === "in" ? "=" : "!=";
+    const members = listed
+      .filter((one) => !missing(one))
+      .map((one) => wholeDays({ field, operator: over, value: one }, timeZone));
+    return operator === "in" ? { any: members } : { all: members };
   }
   if (!isDay(value)) return condition;
 

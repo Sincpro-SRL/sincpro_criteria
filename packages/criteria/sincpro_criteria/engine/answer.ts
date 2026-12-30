@@ -17,7 +17,7 @@ import type { Axes } from "@sincpro/criteria/engine/pivot";
 import { pivotOf } from "@sincpro/criteria/engine/pivot";
 import { isCollection, isWhole, recordsIn } from "@sincpro/criteria/engine/related";
 import type { ResolutionContext } from "@sincpro/criteria/engine/resolve";
-import { resolve } from "@sincpro/criteria/engine/resolve";
+import { withValuesRead, withWholeDays } from "@sincpro/criteria/engine/resolve";
 import { orderingFor, sortRows } from "@sincpro/criteria/engine/sort";
 import type { FieldMeta, Meta } from "@sincpro/criteria/meta/meta";
 import { isRelational } from "@sincpro/criteria/meta/meta";
@@ -38,20 +38,25 @@ interface Asked<T> {
 }
 
 /**
- * The criteria read as a server reads it: its days and dynamic values on the clock of the caller,
- * then each value by the type of its field. «Now» is one instant for the whole answer, the
- * relations it brings included.
+ * The criteria read as a server reads it, on the clock of the caller. «Now» is one instant for the
+ * whole answer, the relations it brings included.
+ *
+ * 1. Its dynamic values are read.
+ * 2. Each condition, as it was asked, by the operators and the type of its field.
+ * Final: a day asked of a date-time is written as its two instants. Before step 2, a field that
+ * takes no `>=` would refuse the half of a question nobody asked it.
  *
  * @throws {InvalidCriteria} when it asks for something the model refuses.
  */
 function read<T>(written: Criteria<T>, meta: Meta, clock: Clock | undefined): Asked<T> {
   const asker = typeof clock === "string" ? { timeZone: clock } : clock;
   const resolution: ResolutionContext = { now: new Date(), ...asker };
-  const selection = resolve(written.selection, resolution, meta);
-  const totals = resolve(
+  const measured = describeMeasures(written.grouping, meta);
+  const selection = withValuesRead(written.selection, resolution, meta);
+  const totals = withValuesRead(
     written.grouping?.where_measures as Expression | undefined,
     resolution,
-    describeMeasures(written.grouping, meta),
+    measured,
   );
   const { criteria, dropped, refused } = validate<T>(
     {
@@ -62,7 +67,18 @@ function read<T>(written: Criteria<T>, meta: Meta, clock: Clock | undefined): As
     meta,
   );
   if (refused[0] !== undefined) throw new InvalidCriteria(refused[0].message);
-  return { criteria, dropped, resolution };
+  const { where_measures: asked } = criteria.grouping ?? {};
+  const having = withWholeDays(asked as Expression | undefined, resolution, measured);
+  const filter = withWholeDays(criteria.selection, resolution, meta);
+  return {
+    criteria: {
+      ...criteria,
+      ...(filter && { selection: filter }),
+      ...(having && { grouping: { ...criteria.grouping, where_measures: having } }),
+    } as Criteria<T>,
+    dropped,
+    resolution,
+  };
 }
 
 /** Whether a criteria asks for the first rows of every group, and not for a page of them all. */

@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type { Expression } from "@sincpro/criteria";
+import type { Meta } from "@sincpro/criteria";
 import { readExpression, RESOLVERS } from "@sincpro/criteria";
 import { readInstant, resolve } from "@sincpro/criteria/engine";
 
@@ -136,5 +137,44 @@ describe("what cannot be read is refused, not dropped", () => {
     const tree: Expression = { all: [{ field: "a", operator: "=", value: 1 }] };
     assert.equal(resolve(tree, { now }), tree);
     assert.equal(resolve(undefined, { now }), undefined);
+  });
+});
+
+describe("a day over a date-time starts when its clock says", () => {
+  const at = { type: "datetime", nullable: true, ops: [], sortable: true, kind: "scalar" };
+  const meta = {
+    aggregate: "Call",
+    identity: "id",
+    default_order: "",
+    fields: { at },
+  } as unknown as Meta;
+  const of = (day: string, timeZone: string) =>
+    resolve({ field: "at", operator: "=", value: day }, { timeZone }, meta);
+  const between = (starts: string, ends: string) => ({
+    all: [
+      { field: "at", operator: ">=", value: starts },
+      { field: "at", operator: "<", value: ends },
+    ],
+  });
+
+  it("a midnight the clock skips is the first instant of its day", () => {
+    assert.deepEqual(
+      of("2026-09-06", "America/Santiago"),
+      between("2026-09-06T04:00:00.000Z", "2026-09-07T03:00:00.000Z"),
+    );
+  });
+
+  it("a midnight the clock shows twice is the first of the two", () => {
+    assert.deepEqual(
+      of("2026-10-25", "Atlantic/Azores"),
+      between("2026-10-25T00:00:00.000Z", "2026-10-26T01:00:00.000Z"),
+    );
+  });
+
+  it("nothing is no member of a list of days", () => {
+    const listed = { field: "at", operator: "in", value: [null, "2026-01-10"] } as Expression;
+    assert.deepEqual(resolve(listed, {}, meta), {
+      any: [between("2026-01-10T00:00:00.000Z", "2026-01-11T00:00:00.000Z")],
+    });
   });
 });

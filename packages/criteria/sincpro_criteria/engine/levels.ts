@@ -34,7 +34,7 @@ function groupOf<T>(
   const type = meta?.fields[level.field]?.type;
   const isText = type === "text" && typeof raw === "string";
   const written = isText ? raw.slice(0, TO_THE_MINUTE) : raw;
-  if (isText && !isInstant(written)) {
+  if (isText && !isInstant(raw)) {
     throw new InvalidCriteria(`'${raw}' is not a date: it cannot be cut to a unit of time`);
   }
   const clock = type === "date" || isText ? undefined : zone;

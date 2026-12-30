@@ -25,35 +25,37 @@ function metByEveryRow(expression: Expression): Expression[] {
  * The range a filter holds a date field to, `[low, high)`, when it bounds BOTH ends.
  *
  * Only what every row must meet counts ({@link metByEveryRow}), and `between` is closed at both
- * ends, so its upper bound is nudged to the instant after it.
+ * ends, so its upper bound is nudged to the instant after it. Of several bounds, the range is the
+ * one that meets them all.
  */
 function boundsOf(
   expression: Expression | undefined,
   field: string,
 ): [Date, Date] | undefined {
   if (expression === undefined) return undefined;
-  let low: Date | undefined;
-  let high: Date | undefined;
+  const lows: number[] = [];
+  const highs: number[] = [];
   for (const part of metByEveryRow(expression)) {
     for (const one of conditionsOf(part)) {
       if (one.field !== field || part !== one) continue;
-      const at = (value: unknown): Date => {
+      const at = (value: unknown): number => {
         const read = readInstant(value);
         if (read === undefined) {
           throw new InvalidCriteria(`a date range is bounded by dates; got ${String(value)}`);
         }
-        return read;
+        return read.getTime();
       };
-      if (one.operator === ">=" || one.operator === ">") low = at(one.value);
-      else if (one.operator === "<") high = at(one.value);
-      else if (one.operator === "<=") high = new Date(at(one.value).getTime() + 1);
+      if (one.operator === ">=" || one.operator === ">") lows.push(at(one.value));
+      else if (one.operator === "<") highs.push(at(one.value));
+      else if (one.operator === "<=") highs.push(at(one.value) + 1);
       else if (one.operator === "between" && Array.isArray(one.value)) {
-        low = at(one.value[0]);
-        high = new Date(at(one.value[1]).getTime() + 1);
+        lows.push(at(one.value[0]));
+        highs.push(at(one.value[1]) + 1);
       }
     }
   }
-  return low !== undefined && high !== undefined ? [low, high] : undefined;
+  if (lows.length === 0 || highs.length === 0) return undefined;
+  return [new Date(Math.max(...lows)), new Date(Math.min(...highs))];
 }
 
 /**
