@@ -87,6 +87,9 @@ export function midnightOf(year: number, month: number, day = 1): Date {
   return at;
 }
 
+/** A day in milliseconds: no zone changes its clock twice in two of them. */
+const DAY = 24 * 60 * 60 * 1000;
+
 /** The UTC milliseconds of a wall clock read as if it were UTC — the guess an offset corrects. */
 export function asUtcMs(wall: Wall): number {
   const day = midnightOf(wall.year, wall.month - 1, wall.day);
@@ -96,14 +99,16 @@ export function asUtcMs(wall: Wall): number {
 /**
  * The instant a wall clock shows in a timezone.
  *
- * The offset is asked twice, because the first answer is the offset at the guess and the guess
- * may sit on the other side of a clock change from the instant it names.
+ * Context: at a clock change an hour is shown twice or never. Shown twice, it is the first of the
+ * two; never shown, it is read on the clock there was before — a midnight that is skipped is the
+ * first instant of its day —, as the server reads it.
  */
 export function instantOf(wall: Wall, timeZone: string): Date {
   const guess = asUtcMs(wall);
   if (isUtcZone(timeZone)) return new Date(guess);
   const offsetAt = (ms: number): number => asUtcMs(wallOf(new Date(ms), timeZone)) - ms;
-  const first = guess - offsetAt(guess);
-  const second = guess - offsetAt(first);
-  return new Date(second);
+  const before = guess - offsetAt(guess - DAY);
+  const after = guess - offsetAt(guess + DAY);
+  const isShown = (at: number): boolean => guess - offsetAt(at) === at;
+  return new Date(!isShown(before) && isShown(after) ? after : before);
 }

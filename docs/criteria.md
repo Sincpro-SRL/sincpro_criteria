@@ -306,7 +306,9 @@ its numbers and dates, a URL that holds only text, or a form that sends an empty
 | ------------------------------------------------- | --------------------------------------------------------------------- |
 | `["amount", ">", "9.5"]`, a decimal               | a number, digit by digit: `"10.00"` is more, and equal to `"10.0"`    |
 | `["row_count", ">", "7"]`                         | the number 7                                                          |
-| `["sent_at", ">=", "2026-03-07"]`, a date-time    | since the midnight of that day, on the clock of whoever asks          |
+| `["sent_at", ">=", "2026-03-07"]`, a date-time    | since that day started, on the clock of whoever asks                  |
+| `["sent_at", "<=", "2026-03-07"]`                 | until that day is over: what happened that night counts               |
+| `["sent_at", "<=", "2026-03-07T15:00:00"]`        | until that moment                                                     |
 | `["sent_at", ">", "2026-03-07T12:00:00"]`         | noon in UTC, when no zone is written                                  |
 | `["due", "=", "2026-03-07T02:00:00Z"]`, a day     | the day it was then, on the clock of whoever asks                     |
 | `["note", "=", null]` · `["note", "!=", null]`    | the records without a note · the ones with one                        |
@@ -315,8 +317,9 @@ its numbers and dates, a URL that holds only text, or a form that sends an empty
 | `["row_count", "=", "seven"]`                     | nothing a number can be: dropped (`bad_value`), and the page tells it |
 
 **Whoever asks has a clock**: the `timezone` of the server's context, or the `clock` that
-[`fromRows`](sources.md) is given; UTC without one. A day over a date-time is its midnight there,
-alone or in a `between`, written or [dynamic](dynamic-values.md). A day over a day is that day
+[`fromRows`](sources.md) is given; UTC without one. A day over a date-time is the whole of
+it there, alone or in a `between`, written or [dynamic](dynamic-values.md); a value that says a time is
+that moment. A day over a day is that day
 everywhere, and a moment over a day is the day it writes when nobody said a clock. A text is compared
 as it is written, even when it writes a date.
 

@@ -156,7 +156,7 @@ function holdsOver(
  *
  * With the model's `meta`, a field it marks `exact` (a decimal, sent as text so no digit is
  * lost) is compared as a number: `"10.00"` is more than `"9.5"` and equal to `"10.0"`; and a day
- * asked of a date-time is that day's midnight on the clock of the resolution. Without it, values
+ * asked of a date-time is the whole of that day on the clock of the resolution. Without it, values
  * compare as they are — which is what a field nobody described can do.
  *
  * @example

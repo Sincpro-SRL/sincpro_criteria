@@ -25,6 +25,7 @@ import {
   isWallTime,
   readInstant,
 } from "@sincpro/criteria/engine/temporal";
+import { wholeDays } from "@sincpro/criteria/engine/whole_days";
 import type { FieldType, Meta } from "@sincpro/criteria/meta/meta";
 
 /**
@@ -269,7 +270,7 @@ function written(anchor: Anchor, settled: Settled, type: FieldType | undefined):
 
 /**
  * Whether what a value says to a field of `type` depends on a clock: a day asked of a date-time,
- * whose midnight is another instant in each zone, or a moment asked of a date.
+ * which starts at another instant in each zone, or a moment asked of a date.
  */
 function asksAClock(value: unknown, type: FieldType | undefined): boolean {
   if (type !== "datetime" && type !== "date") return false;
@@ -331,7 +332,11 @@ function itemOf(
   return value.$ === "field" ? value : valueOf(value, settled, type);
 }
 
-/** One condition with its dynamic values read; a period becomes the two bounds it stands for. */
+/**
+ * One condition with its dynamic values read; a period becomes the two bounds it stands for. A day
+ * asked of a date-time stays the day it is: which of its instants is asked, its operator says
+ * ({@link wholeDays}).
+ */
 function resolved(
   condition: Condition,
   settled: Settled,
@@ -353,10 +358,11 @@ function resolved(
       ],
     };
   }
-  if (Array.isArray(value)) {
-    return { ...condition, value: value.map((one) => itemOf(one, field, settled, type)) };
-  }
-  return { ...condition, value: itemOf(value, field, settled, type) };
+  const asked = type === "datetime" ? undefined : type;
+  const read = Array.isArray(value)
+    ? value.map((one) => itemOf(one, field, settled, asked))
+    : itemOf(value, field, settled, asked);
+  return { ...condition, value: read };
 }
 
 /**
@@ -395,26 +401,56 @@ export function hasDynamicValues<T = AnyRecord>(
   return expression !== undefined && readsBeforeTheRow(expression);
 }
 
-/** The same tree with each condition read, the fields described by the model of its own record. */
+/** The same tree with each condition read by the type of its field, as the model of its own record
+ *  describes it. */
 function rebuilt(
   expression: Expression,
-  settled: Settled,
   meta: Meta | undefined,
+  read: (condition: Condition, type: FieldType | undefined) => Expression,
 ): Expression {
-  const inner = (part: Expression): Expression => rebuilt(part, settled, meta);
-  if ("field" in expression) {
-    return resolved(expression, settled, meta?.fields[expression.field]?.type);
-  }
+  const inner = (part: Expression): Expression => rebuilt(part, meta, read);
+  if ("field" in expression) return read(expression, meta?.fields[expression.field]?.type);
   if (isAll(expression)) return { all: expression.all.map(inner) };
   if (isAny(expression)) return { any: expression.any.map(inner) };
   if ("through" in expression) {
     const related = meta?.fields[expression.through]?.definition ?? undefined;
     return {
       through: expression.through,
-      selection: rebuilt(expression.selection, settled, related),
+      selection: rebuilt(expression.selection, related, read),
     };
   }
   return { negate: inner(expression.negate) };
+}
+
+/**
+ * The same filter with its dynamic values read and its days still days: what the model is asked
+ * whether it can answer, before {@link withWholeDays} writes a day as its two instants.
+ *
+ * @throws {InvalidCriteria} when a value cannot be read.
+ */
+export function withValuesRead<T = AnyRecord>(
+  expression: Expression<T> | undefined,
+  resolution: ResolutionContext,
+  meta: Meta | undefined,
+): Expression<T> | undefined {
+  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
+  const settled = settle(resolution);
+  return rebuilt(expression as Expression, meta, (condition, type) =>
+    resolved(condition, settled, type),
+  ) as Expression<T>;
+}
+
+/** The same filter with each day asked of a date-time whole, on the clock of the resolution. */
+export function withWholeDays<T = AnyRecord>(
+  expression: Expression<T> | undefined,
+  resolution: ResolutionContext,
+  meta: Meta | undefined,
+): Expression<T> | undefined {
+  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
+  const { timeZone } = settle(resolution);
+  return rebuilt(expression as Expression, meta, (condition, type) =>
+    type === "datetime" ? wholeDays(condition, timeZone) : condition,
+  ) as Expression<T>;
 }
 
 /**
@@ -425,7 +461,7 @@ function rebuilt(
  * answers a filter over rows it already holds. Dates come out as `YYYY-MM-DD` and instants as
  * UTC ISO text, which is what the engine writes. With the model's `meta`, each comes out as its
  * field holds it, and so does a day or a moment written in the filter: a day asked of a date-time
- * is that day's midnight on the clock of `timeZone`, and a moment asked of a date is the day it is
+ * is the whole of that day on the clock of `timeZone`, and a moment asked of a date is the day it is
  * there.
  *
  * A tree with nothing to read is handed back as it came. What cannot be read — a context key
@@ -446,6 +482,5 @@ export function resolve<T = AnyRecord>(
   resolution: ResolutionContext = {},
   meta?: Meta,
 ): Expression<T> | undefined {
-  if (expression === undefined || !readsBeforeTheRow(expression, meta)) return expression;
-  return rebuilt(expression as Expression, settle(resolution), meta) as Expression<T>;
+  return withWholeDays(withValuesRead(expression, resolution, meta), resolution, meta);
 }

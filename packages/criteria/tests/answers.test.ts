@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import type { AnyRecord, Bucket, Criteria, Dropped } from "@sincpro/criteria";
+import type { AnyRecord, Bucket, Criteria, Dropped, FieldMeta } from "@sincpro/criteria";
 import { InvalidCriteria, metaFromContract, readCriteria } from "@sincpro/criteria";
 import type { ResolutionContext } from "@sincpro/criteria/engine";
 import { answer, answerGroups } from "@sincpro/criteria/engine";
@@ -133,4 +133,37 @@ describe("a question with no answer is refused with the server's words", () => {
       );
     });
   }
+});
+
+/** The identities a filter brings, and what the answer says it left out. */
+function brought(selection: unknown, model = meta): { ids: unknown[]; dropped: Dropped[] } {
+  const { rows, dropped } = answer(written.records, readCriteria({ selection }), model);
+  return { ids: rows.map((one) => (one as AnyRecord)["id"]), dropped };
+}
+
+describe("a day is written as its two instants after the question is read", () => {
+  it("a field that only answers `=` is asked for a day", () => {
+    const issued: FieldMeta = { ...meta.fields["issued_at"]!, ops: ["="] };
+    const model = { ...meta, fields: { ...meta.fields, issued_at: issued } };
+    const asked = { field: "issued_at", operator: "=", value: "2026-01-10" };
+    assert.deepEqual(brought(asked, model), { ids: ["i001", "i006"], dropped: [] });
+  });
+
+  it("a range with a bound that is no day is left out whole", () => {
+    const asked = { field: "issued_at", operator: "between", value: ["2026-01-10", "soon"] };
+    const { ids, dropped } = brought(asked);
+    assert.equal(ids.length, written.records.length);
+    assert.deepEqual(dropped, [{ field: "issued_at", reason: "bad_value" }]);
+  });
+});
+
+it("a text that only starts with a date is refused, as the server refuses it", () => {
+  const records = [...written.records, { id: "i008", received: "2026-01-31T10:00 or so" }];
+  const grouping = { group_by: [{ field: "received", grain: "month" }] };
+  assert.throws(
+    () => answerGroups(records, readCriteria({ grouping }), meta),
+    new InvalidCriteria(
+      "'2026-01-31T10:00 or so' is not a date: it cannot be cut to a unit of time",
+    ),
+  );
 });

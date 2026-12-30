@@ -127,7 +127,7 @@ a day, and everything is UTC except where a calendar boundary falls. A period is
 start and open at its end, and `last`/`next` leave the current unit out unless `includeCurrent`.
 
 A day belongs to a clock. `today()`, a named period and the start of one are days: over a date-time each
-is its midnight on the timezone, and `now()` over a day is the day it is there. A day written in the
+is that whole day on the timezone — `<=` counts what happened that night —, and `now()` over a day is the day it is there. A day written in the
 filter (`"2026-03-07"`) is read the same way.
 
 Rows in hand are narrowed the same way: `filtered(rows, filter, meta, { now, timeZone })` reads each
