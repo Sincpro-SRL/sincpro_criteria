@@ -15,10 +15,16 @@ const PART_RANGES: Record<string, readonly [number, number] | undefined> = {
   hour: [0, 23],
 };
 
+/** What every row must meet: the parts of an `all`, and of the ones inside it — a range is an `all`
+ *  of its two ends —, or the expression alone. */
+function metByEveryRow(expression: Expression): Expression[] {
+  return isAll(expression) ? expression.all.flatMap(metByEveryRow) : [expression];
+}
+
 /**
  * The range a filter holds a date field to, `[low, high)`, when it bounds BOTH ends.
  *
- * Only what every row must meet counts — the parts of an `all` — and `between` is closed at both
+ * Only what every row must meet counts ({@link metByEveryRow}), and `between` is closed at both
  * ends, so its upper bound is nudged to the instant after it.
  */
 function boundsOf(
@@ -26,10 +32,9 @@ function boundsOf(
   field: string,
 ): [Date, Date] | undefined {
   if (expression === undefined) return undefined;
-  const parts = isAll(expression) ? expression.all : [expression];
   let low: Date | undefined;
   let high: Date | undefined;
-  for (const part of parts) {
+  for (const part of metByEveryRow(expression)) {
     for (const one of conditionsOf(part)) {
       if (one.field !== field || part !== one) continue;
       const at = (value: unknown): Date => {

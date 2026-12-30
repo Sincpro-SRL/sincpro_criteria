@@ -1,6 +1,8 @@
 import type { AnyRecord, Grain, Level } from "@sincpro/criteria/criteria/grammar";
+import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
 import { comparingOf, keyOf, sortedBy } from "@sincpro/criteria/engine/compare";
 import { cutTo, partOf } from "@sincpro/criteria/engine/grain";
+import { isInstant } from "@sincpro/criteria/engine/temporal";
 import type { Meta } from "@sincpro/criteria/meta/meta";
 
 /** The rows that fall in one group: its value at each level, from the first to the deepest. */
@@ -18,6 +20,8 @@ const TO_THE_MINUTE = 16;
  *
  * Only a date-time moves onto `zone`: a day is the same one everywhere, and a text names no instant —
  * it is cut by the date it writes, whatever zone it says.
+ *
+ * @throws {InvalidCriteria} when a text to cut writes no date.
  */
 function groupOf<T>(
   row: T,
@@ -30,6 +34,9 @@ function groupOf<T>(
   const type = meta?.fields[level.field]?.type;
   const isText = type === "text" && typeof raw === "string";
   const written = isText ? raw.slice(0, TO_THE_MINUTE) : raw;
+  if (isText && !isInstant(written)) {
+    throw new InvalidCriteria(`'${raw}' is not a date: it cannot be cut to a unit of time`);
+  }
   const clock = type === "date" || isText ? undefined : zone;
   if (level.part != null) return partOf(written, level.part, clock);
   return cutTo(written, level.grain as Grain, clock) ?? null;

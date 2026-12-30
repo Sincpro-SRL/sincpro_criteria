@@ -25,6 +25,7 @@ import {
   isWallTime,
   readInstant,
 } from "@sincpro/criteria/engine/temporal";
+import { wholeDays } from "@sincpro/criteria/engine/whole_days";
 import type { FieldType, Meta } from "@sincpro/criteria/meta/meta";
 
 /**
@@ -269,7 +270,7 @@ function written(anchor: Anchor, settled: Settled, type: FieldType | undefined):
 
 /**
  * Whether what a value says to a field of `type` depends on a clock: a day asked of a date-time,
- * whose midnight is another instant in each zone, or a moment asked of a date.
+ * which starts at another instant in each zone, or a moment asked of a date.
  */
 function asksAClock(value: unknown, type: FieldType | undefined): boolean {
   if (type !== "datetime" && type !== "date") return false;
@@ -331,7 +332,10 @@ function itemOf(
   return value.$ === "field" ? value : valueOf(value, settled, type);
 }
 
-/** One condition with its dynamic values read; a period becomes the two bounds it stands for. */
+/**
+ * One condition with its dynamic values read; a period becomes the two bounds it stands for, and a
+ * day asked of a date-time the whole of it ({@link wholeDays}).
+ */
 function resolved(
   condition: Condition,
   settled: Settled,
@@ -353,10 +357,15 @@ function resolved(
       ],
     };
   }
-  if (Array.isArray(value)) {
-    return { ...condition, value: value.map((one) => itemOf(one, field, settled, type)) };
-  }
-  return { ...condition, value: itemOf(value, field, settled, type) };
+  // A day is read as the day it is, not as an instant of it: which one depends on the operator.
+  const asked = type === "datetime" ? undefined : type;
+  const read: Condition = {
+    ...condition,
+    value: Array.isArray(value)
+      ? value.map((one) => itemOf(one, field, settled, asked))
+      : itemOf(value, field, settled, asked),
+  };
+  return type === "datetime" ? wholeDays(read, settled.timeZone) : read;
 }
 
 /**
@@ -425,7 +434,7 @@ function rebuilt(
  * answers a filter over rows it already holds. Dates come out as `YYYY-MM-DD` and instants as
  * UTC ISO text, which is what the engine writes. With the model's `meta`, each comes out as its
  * field holds it, and so does a day or a moment written in the filter: a day asked of a date-time
- * is that day's midnight on the clock of `timeZone`, and a moment asked of a date is the day it is
+ * is the whole of that day on the clock of `timeZone`, and a moment asked of a date is the day it is
  * there.
  *
  * A tree with nothing to read is handed back as it came. What cannot be read — a context key
