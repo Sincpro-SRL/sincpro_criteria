@@ -9,8 +9,11 @@ export type AnyRecord = Record<string, unknown>;
  * the second field of the same filter is rejected against the record it invented from the
  * first. With `NoInfer`, `T` only ever comes from the builder that holds it or from an
  * explicit type argument, which is where it is actually known.
+ *
+ * An intersection and not an `Extract`: a conditional type stays undecided while the record is
+ * a type parameter, and then a template over any record with a `state` could not name `state`.
  */
-export type Fields<T> = Extract<keyof T, string>;
+export type Fields<T> = keyof T & string;
 
 /**
  * A field a grouping level splits by: one of the record's own, or a path through its to-one
@@ -20,8 +23,7 @@ export type Fields<T> = Extract<keyof T, string>;
  * type is {@link AnyRecord} there are no keys to check against, so a path is any string. An
  * empty step (`customer.`) is not a path; {@link readFieldPath} refuses it.
  */
-export type GroupField<T> =
-  string extends Fields<T> ? string : Fields<T> | `${Fields<T>}.${string}`;
+export type GroupField<T> = Fields<T> | `${Fields<T>}.${string}`;
 
 /**
  * The units a {@link Span} counts in, as the engine spells them. Plural, because a span says

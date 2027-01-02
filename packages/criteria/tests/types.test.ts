@@ -107,6 +107,29 @@ describe("typing is opt-in", () => {
     assert.ok(q.value.grouping?.where_measures);
   });
 
+  it("lets a template over any record name the fields every one of them has", () => {
+    interface HasState {
+      state: string;
+      made_on: string;
+      customer: { country: string } | null;
+    }
+    const open = <T extends HasState>() => {
+      // @ts-expect-error not every record a template takes has an 'amount'
+      criteria<T>().order("amount");
+      return criteria<T>()
+        .selection(["state", "=", "open"], selection.any<T>(["made_on", "is null", true]))
+        .groupBy("state", ["made_on", "month"], "customer.country")
+        .measures({ states: measure.countDistinct("state") })
+        .order("-made_on");
+    };
+    const { value } = open<HasState & { amount: number }>();
+    assert.deepEqual(value.order, [{ field: "made_on", descending: true }]);
+    assert.deepEqual(
+      value.grouping?.group_by?.map(({ field }) => field),
+      ["state", "made_on", "customer.country"],
+    );
+  });
+
   it("keeps the record's type through a merge done on the builder", () => {
     const merged = criteria<Dataset>()
       .selection(["encoding", "=", "utf-8"])

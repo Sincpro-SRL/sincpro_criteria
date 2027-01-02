@@ -96,7 +96,7 @@ export function merge<T = AnyRecord>(
   const specification =
     mine.specification === undefined
       ? theirs.specification
-      : narrowedBy(mine.specification, theirs.specification);
+      : narrowedBy<T>(mine.specification, theirs.specification);
   if (specification !== undefined) merged.specification = specification;
 
   const grouping = theirs.grouping?.group_by?.length ? theirs.grouping : mine.grouping;
