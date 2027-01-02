@@ -359,6 +359,11 @@ criteria<Dataset>()
 The two mix freely — a resource over `Dataset` takes a typed criteria and an untyped one
 alike, which is what makes a saved reading easy to pick back up.
 
+A measure needs no type of its own: `measure.sum("row_count")` says which field it adds up, and is
+checked against the record of whatever takes it — a criteria, or a component handed the rows and
+the measures together. A condition put together apart is told its record:
+`selection.any<Dataset>(…)`.
+
 ## What it does not do
 
 - It does not send anything: a criteria is a value. Where it goes is a [source](sources.md).

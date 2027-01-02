@@ -10,6 +10,7 @@ import {
   criteria,
   dynamic,
   InvalidCriteria,
+  type Measure,
   measure,
   merge,
   readFilter,
@@ -136,6 +137,55 @@ describe("typing is opt-in", () => {
       .merge(criteria<Dataset>().limit(10));
     const back: typeof merged.value.order = merged.value.order;
     assert.equal(back, undefined);
+  });
+});
+
+describe("a measure says which field it works out", () => {
+  interface Sale {
+    product: string;
+    amount: number;
+  }
+  type Row = { product: string; amount: number };
+  /** Whose rows they are and what is worked out of them in ONE argument, as a component's props. */
+  const drawn = <T extends object>(asked: {
+    rows: readonly T[];
+    measures: Readonly<Record<string, Measure<NoInfer<T>>>>;
+  }) => Object.keys(asked.measures);
+  const sales: Sale[] = [];
+  const rows: Row[] = [];
+
+  it("is checked against a record that is known after it was written", () => {
+    drawn({ rows: sales, measures: { sold: measure.sum("amount") } });
+    drawn({
+      rows,
+      measures: { sold: measure.sum("amount"), typical: measure.median("amount") },
+    });
+    // @ts-expect-error 'amuont' is not a field of Sale
+    drawn({ rows: sales, measures: { sold: measure.sum("amuont") } });
+    // @ts-expect-error nor of a record written as a type
+    drawn({ rows, measures: { sold: measure.percentile("amuont", 0.9) } });
+    assert.ok(true);
+  });
+
+  it("is checked when it was written apart", () => {
+    const sold = measure.sum("amount");
+    const lost = measure.sum("amuont");
+    drawn({ rows: sales, measures: { sold } });
+    drawn({ rows, measures: { sold } });
+    // @ts-expect-error 'amuont' is not a field of Sale
+    drawn({ rows: sales, measures: { lost } });
+    // @ts-expect-error nor of a record written as a type
+    drawn({ rows, measures: { lost } });
+    assert.equal(sold.field, "amount");
+  });
+
+  it("is told its record by hand as before", () => {
+    const sold: Measure<Sale> = measure.sum<Sale>("amount");
+    // @ts-expect-error 'amuont' is not a field of Sale
+    measure.sum<Sale>("amuont");
+    const field: keyof Sale = "amount";
+    const any: Measure<Sale> = measure.sum(field);
+    assert.deepEqual(any, sold);
   });
 });
 

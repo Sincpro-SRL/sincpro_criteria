@@ -7,6 +7,17 @@ import type {
 import { InvalidCriteria, MEASURE_FUNCTIONS } from "@sincpro/criteria/criteria/grammar";
 
 /**
+ * A measure that says which field it works out.
+ *
+ * **It is what refuses a misspelt one wherever it lands.** TypeScript reads a call's argument
+ * before it knows what record the rest of it is about: in
+ * `chart({from: sales, measures: {sold: measure.sum("amuont")}})` — a component's props are one
+ * argument too — nothing says yet that it is a sale, and a measure of any record would fit in any.
+ * One that says its field is checked when the record is known.
+ */
+export type MeasureOf<T, Field extends Fields<T>> = Measure<T> & { field: Field };
+
+/**
  * The five numbers a group can answer.
  *
  * A namespace and not five loose exports because `sum`, `min`, `max` and `count` are names
@@ -15,22 +26,30 @@ import { InvalidCriteria, MEASURE_FUNCTIONS } from "@sincpro/criteria/criteria/g
  */
 export const measure = {
   /** Every value added up. */
-  sum<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  sum<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "sum", field };
   },
 
   /** The mean of the values that are there — an empty one is left out, not counted as zero. */
-  avg<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  avg<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "avg", field };
   },
 
   /** The smallest value. */
-  min<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  min<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "min", field };
   },
 
   /** The largest value. */
-  max<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  max<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "max", field };
   },
 
@@ -40,7 +59,9 @@ export const measure = {
    * @example
    * measure.countDistinct("partner_id")
    */
-  countDistinct<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  countDistinct<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "count_distinct", field };
   },
 
@@ -53,7 +74,10 @@ export const measure = {
    *
    * @param fraction - between 0 and 1: `0.95` is a P95
    */
-  percentile<T = AnyRecord>(field: NoInfer<Fields<T>>, fraction: number): Measure<T> {
+  percentile<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+    fraction: number,
+  ): MeasureOf<T, Field> {
     return { function: "percentile", field, argument: fraction };
   },
 
@@ -61,17 +85,23 @@ export const measure = {
    * The middle value: the 0.5 percentile, which takes no argument. Not every engine computes it
    * — SQLite has no percentile, and the repository refuses it there by name.
    */
-  median<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  median<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "median", field };
   },
 
   /** Whether every row of the group holds `true`. A boolean field only. */
-  boolAnd<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  boolAnd<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "bool_and", field };
   },
 
   /** Whether any row of the group holds `true`. A boolean field only. */
-  boolOr<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  boolOr<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "bool_or", field };
   },
 
@@ -82,7 +112,9 @@ export const measure = {
    * asked. This one counts the rows where the field is not empty, which is the question "how
    * many of these have a producer".
    */
-  count<T = AnyRecord>(field: NoInfer<Fields<T>>): Measure<T> {
+  count<T = AnyRecord, Field extends Fields<NoInfer<T>> = Fields<T>>(
+    field: Field,
+  ): MeasureOf<T, Field> {
     return { function: "count", field };
   },
 } as const;
