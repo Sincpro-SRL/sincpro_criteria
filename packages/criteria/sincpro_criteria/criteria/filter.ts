@@ -7,16 +7,7 @@ import type {
   Value,
 } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria, isOperator } from "@sincpro/criteria/criteria/grammar";
-
-/**
- * One condition, written the short way: field, operator, value.
- *
- * @example
- * ["row_count", ">", 1000]
- * ["producer_id", "is null", true]
- * ["row_count", "between", [10, 20]]
- */
-export type Triple<T = AnyRecord> = readonly [Fields<T>, Operator, Value];
+import type { Triple } from "@sincpro/criteria/criteria/triple";
 
 /**
  * A filter as it is written: a triple, the condition object a widget produces, or a group of

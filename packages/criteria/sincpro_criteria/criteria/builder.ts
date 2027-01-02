@@ -301,7 +301,8 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    * what {@link CriteriaBuilder.selection} does.
    *
    * It reads the names this criteria measured, plus `count`, and the editor offers exactly
-   * those.
+   * those. What a measure is compared with is what it worked out: a number, `true` of a
+   * `boolAnd`, the text of an exact sum or of a `max` over a day.
    *
    * @example
    * // simple: one measure, one condition on it
@@ -323,7 +324,7 @@ export class CriteriaBuilder<T = AnyRecord, Totals extends string = never> {
    * // encoding it belongs to (summing everyone's rows) comfortably passes the same filter
    */
   whereMeasures(
-    ...parts: (Filter<Record<Totals | "count", number>> | undefined)[]
+    ...parts: (Filter<Record<Totals, unknown> & { count: number }> | undefined)[]
   ): CriteriaBuilder<T, Totals> {
     const kept = combined(
       this.value.grouping?.where_measures,

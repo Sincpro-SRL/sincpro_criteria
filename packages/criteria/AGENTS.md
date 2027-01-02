@@ -41,7 +41,8 @@ The layout says what each part is:
 4. **What cannot be answered is dropped and reported, never thrown** — except where the
    engine itself refuses, which `validate` reports as `refused`.
 5. **Typing is opt-in.** `criteria()` works with no type; `criteria<Dataset>()` checks field
-   names. Every parameter that takes a field name is wrapped in `NoInfer`, or TypeScript runs
+   names, and the operator and the value of a condition by what its field holds (`Triple<T>`). Every
+   parameter that takes a field name is wrapped in `NoInfer`, or TypeScript runs
    the type backwards and invents a record out of the first field name it sees. A public
    entry point that already has its record type from somewhere else takes `CriteriaFor<T>`, so
    an untyped criteria still fits.

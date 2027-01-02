@@ -1,8 +1,9 @@
 import { isDynamic } from "@sincpro/criteria/criteria/dynamic";
-import type { Filter, Triple } from "@sincpro/criteria/criteria/filter";
+import type { Filter } from "@sincpro/criteria/criteria/filter";
 import { isTriple, readFilter } from "@sincpro/criteria/criteria/filter";
 import type { AnyRecord, Operator, Value } from "@sincpro/criteria/criteria/grammar";
 import { InvalidCriteria } from "@sincpro/criteria/criteria/grammar";
+import type { Triple } from "@sincpro/criteria/criteria/triple";
 import { fold } from "@sincpro/criteria/engine/accents";
 import type { Comparing } from "@sincpro/criteria/engine/compare";
 import {

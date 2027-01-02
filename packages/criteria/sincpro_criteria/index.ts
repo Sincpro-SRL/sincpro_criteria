@@ -13,9 +13,11 @@ export {
 } from "@sincpro/criteria/criteria/builder";
 export type { Shift, Window } from "@sincpro/criteria/criteria/dynamic";
 export { dynamic, isDynamic, readValue } from "@sincpro/criteria/criteria/dynamic";
-export type { Filter, Triple } from "@sincpro/criteria/criteria/filter";
+export type { Filter } from "@sincpro/criteria/criteria/filter";
 export { readFilter, selection } from "@sincpro/criteria/criteria/filter";
+export type { MeasureOf } from "@sincpro/criteria/criteria/measure";
 export { measure, readMeasure } from "@sincpro/criteria/criteria/measure";
+export type { Triple } from "@sincpro/criteria/criteria/triple";
 
 /* ── what a criteria is ─────────────────────────────────────────────────────────────── */
 export type {

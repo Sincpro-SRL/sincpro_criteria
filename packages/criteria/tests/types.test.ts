@@ -9,7 +9,9 @@ import { describe, it } from "node:test";
 import {
   criteria,
   dynamic,
+  type Filter,
   InvalidCriteria,
+  type Measure,
   measure,
   merge,
   readFilter,
@@ -136,6 +138,223 @@ describe("typing is opt-in", () => {
       .merge(criteria<Dataset>().limit(10));
     const back: typeof merged.value.order = merged.value.order;
     assert.equal(back, undefined);
+  });
+});
+
+describe("a condition is checked by what its field holds", () => {
+  enum Priority {
+    low = "low",
+    high = "high",
+  }
+  interface Ticket {
+    ticket_id: number;
+    title: string;
+    state: "open" | "solved" | "closed";
+    hours: number;
+    /** A decimal travels as text. */
+    cost: string;
+    urgent: boolean;
+    opened_on: string;
+    solved_at: Date | null;
+    owner?: string | null;
+    priority: Priority;
+    tags: string[];
+    scores: readonly number[];
+    answers: (number | null)[];
+    customer: { id: string; name: string } | null;
+    lines: { sku: string }[];
+    extra: unknown;
+  }
+  /** Conditions over a ticket, as a component takes them. */
+  const asked = (...conditions: Filter<Ticket>[]): number => conditions.length;
+
+  it("takes what each field holds", () => {
+    asked(
+      ["ticket_id", "in", [1, 2]],
+      ["title", "like", "printer"],
+      ["state", "=", "open"],
+      ["state", "in", ["open", "solved"]],
+      ["hours", ">=", 2.5],
+      ["hours", "between", [1, 8]],
+      ["cost", ">", "10.50"],
+      ["cost", ">", 10],
+      ["urgent", "=", true],
+      ["opened_on", "between", ["2026-01-01", "2026-02-01"]],
+      ["solved_at", ">=", new Date()],
+      ["solved_at", "<", "2026-02-01"],
+      ["solved_at", "is null", true],
+      ["owner", "=", null],
+      ["owner", "not in", [null, "u-1"]],
+      ["priority", "=", Priority.high],
+      ["priority", "=", "high"],
+      ["tags", "contains", "vip"],
+      ["scores", "contains", 10],
+      ["tags", "=", ["vip", "new"]],
+      ["answers", "contains", 10],
+      ["answers", "=", [1, null]],
+    );
+    assert.ok(true);
+  });
+
+  it("refuses a value its field never holds", () => {
+    // @ts-expect-error 'opne' is not a state
+    asked(["state", "=", "opne"]);
+    // @ts-expect-error nor in a list
+    asked(["state", "in", ["open", "sovled"]]);
+    // @ts-expect-error nor inside a group
+    asked({
+      any: [
+        ["state", "=", "opne"],
+        ["urgent", "=", true],
+      ],
+    });
+    // @ts-expect-error nor denied
+    asked({ negate: ["state", "=", "opne"] });
+    // @ts-expect-error 'hihg' is not a priority
+    asked(["priority", "=", "hihg"]);
+    // @ts-expect-error hours are a number
+    asked(["hours", ">", "many"]);
+    // @ts-expect-error a boolean is not a word
+    asked(["urgent", "=", "yes"]);
+    // @ts-expect-error a range has two ends
+    asked(["hours", "between", [1]]);
+    // @ts-expect-error a list is asked with 'in'
+    asked(["state", "=", ["open", "solved"]]);
+    // @ts-expect-error a score is a number
+    asked(["scores", "contains", "ten"]);
+    // @ts-expect-error and so is an answer, when there is one
+    asked(["answers", "contains", "ten"]);
+    // @ts-expect-error a value is there or it is not
+    asked(["solved_at", "is null", "yes"]);
+    // @ts-expect-error no condition is nothing
+    asked(undefined);
+    assert.ok(true);
+  });
+
+  it("refuses an operator its field does not take", () => {
+    // @ts-expect-error 'like' is asked of a text
+    asked(["hours", "like", 1]);
+    // @ts-expect-error a boolean has no order
+    asked(["urgent", ">", false]);
+    // @ts-expect-error 'contains' is asked of a list
+    asked(["title", "contains", "printer"]);
+    // @ts-expect-error a list has no order
+    asked(["tags", ">", "a"]);
+    // @ts-expect-error nor has one with holes in it
+    asked(["answers", ">", 1]);
+    assert.ok(true);
+  });
+
+  it("compares a measure with what it worked out, which is not always a number", () => {
+    const byState = criteria<Ticket>()
+      .groupBy("state")
+      .measures({
+        all_urgent: measure.boolAnd("urgent"),
+        last: measure.max("opened_on"),
+        total: measure.sum("cost"),
+      });
+    byState.whereMeasures(["all_urgent", "=", true], ["last", ">=", "2026-01-01"]);
+    byState.whereMeasures(["total", ">", "100.00"], ["total", ">", 100], ["count", ">", 3]);
+    // @ts-expect-error nothing by that name was measured
+    byState.whereMeasures(["totl", ">", 100]);
+    // @ts-expect-error how many there are is a number
+    byState.whereMeasures(["count", ">", "three"]);
+    assert.ok(true);
+  });
+
+  it("takes a value that is read when the filter runs, in every field", () => {
+    asked(
+      ["opened_on", "<", dynamic.today()],
+      ["opened_on", "between", dynamic.period("this_month")],
+      ["solved_at", "between", [dynamic.today({ startOf: "month" }), dynamic.today()]],
+      ["hours", ">", dynamic.field<Ticket>("ticket_id")],
+      ["ticket_id", "in", dynamic.context("tickets")],
+      ["owner", "=", dynamic.context("user_id")],
+    );
+    assert.ok(true);
+  });
+
+  it("checks nothing of what it does not know: a relation, and a field nobody typed", () => {
+    asked(["customer", "=", "c-1"], ["lines", "is null", false], ["extra", "like", 1], {
+      through: "lines",
+      selection: ["sku", "=", "P-1"],
+    });
+    // @ts-expect-error that it is a field of the record is known
+    asked(["custmer", "=", "c-1"]);
+    assert.ok(true);
+  });
+
+  it("is a condition of any record as well, and the object that travels goes as it is", () => {
+    const open: Filter<Ticket> = ["state", "=", "open"];
+    const anybody: Filter = open;
+    const stored: Filter<Ticket> = { field: "state", operator: "=", value: "open" };
+    assert.deepEqual(readFilter(anybody), stored);
+  });
+
+  it("leaves the value to a template over any record, which does not know it yet", () => {
+    const openOnes = <T extends { state: string; amount: number }>(): Filter<T> => ({
+      all: [
+        ["state", "=", "open"],
+        ["amount", ">", 0],
+      ],
+    });
+    const lost = <T extends { state: string }>(): Filter<T> =>
+      // @ts-expect-error not every record a template takes has an 'amount'
+      ["amount", ">", 0];
+    const { all } = readFilter(openOnes<{ state: "open" | "paid"; amount: number }>()) as {
+      all: unknown[];
+    };
+    assert.equal(all.length, 2);
+    assert.ok(lost);
+  });
+});
+
+describe("a measure says which field it works out", () => {
+  interface Sale {
+    product: string;
+    amount: number;
+  }
+  type Row = { product: string; amount: number };
+  /** Whose rows they are and what is worked out of them in ONE argument, as a component's props. */
+  const drawn = <T extends object>(asked: {
+    rows: readonly T[];
+    measures: Readonly<Record<string, Measure<NoInfer<T>>>>;
+  }) => Object.keys(asked.measures);
+  const sales: Sale[] = [];
+  const rows: Row[] = [];
+
+  it("is checked against a record that is known after it was written", () => {
+    drawn({ rows: sales, measures: { sold: measure.sum("amount") } });
+    drawn({
+      rows,
+      measures: { sold: measure.sum("amount"), typical: measure.median("amount") },
+    });
+    // @ts-expect-error 'amuont' is not a field of Sale
+    drawn({ rows: sales, measures: { sold: measure.sum("amuont") } });
+    // @ts-expect-error nor of a record written as a type
+    drawn({ rows, measures: { sold: measure.percentile("amuont", 0.9) } });
+    assert.ok(true);
+  });
+
+  it("is checked when it was written apart", () => {
+    const sold = measure.sum("amount");
+    const lost = measure.sum("amuont");
+    drawn({ rows: sales, measures: { sold } });
+    drawn({ rows, measures: { sold } });
+    // @ts-expect-error 'amuont' is not a field of Sale
+    drawn({ rows: sales, measures: { lost } });
+    // @ts-expect-error nor of a record written as a type
+    drawn({ rows, measures: { lost } });
+    assert.equal(sold.field, "amount");
+  });
+
+  it("is told its record by hand as before", () => {
+    const sold: Measure<Sale> = measure.sum<Sale>("amount");
+    // @ts-expect-error 'amuont' is not a field of Sale
+    measure.sum<Sale>("amuont");
+    const field: keyof Sale = "amount";
+    const any: Measure<Sale> = measure.sum(field);
+    assert.deepEqual(any, sold);
   });
 });
 

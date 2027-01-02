@@ -338,8 +338,9 @@ export interface Grouping<T = AnyRecord> {
   /** The levels the set is split by, one statement each. */
   group_by?: Level<T>[];
 
-  /** The numbers every group answers, each under a name the caller chose. */
-  measures?: Record<string, Measure<T>>;
+  /** The numbers every group answers, each under a name the caller chose. Whose fields they work
+   *  out is said by the rest of the criteria, never by one of them. */
+  measures?: Record<string, Measure<NoInfer<T>>>;
 
   /**
    * A filter over what the groups measured, not over the rows: `count > 10`.

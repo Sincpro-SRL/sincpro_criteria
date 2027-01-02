@@ -45,7 +45,8 @@ question. The server then parses three dialects and validates none of them the s
 - **Structure is three functions.** `selection.all`, `selection.any`, `selection.negate` hold the
   rule about the empty case: an empty `any` matches nothing, an empty `all` matches everything.
 - **Typing is opt-in.** `criteria()` takes plain strings; `criteria<Invoice>()` checks every field
-  name in the filter, the order, the grouping and the mask at compile time.
+  name in the filter, the order, the grouping and the mask at compile time, and that each condition
+  asks its field something it takes: `["state", "=", "psoted"]` does not compile.
 - **The relation is expanded, the key is filtered.** `specification` expands `partner`; the filter
   names `partner_id`. A filter crosses a relation explicitly with `{through, selection}`.
 
@@ -358,6 +359,41 @@ criteria<Dataset>()
 
 The two mix freely — a resource over `Dataset` takes a typed criteria and an untyped one
 alike, which is what makes a saved reading easy to pick back up.
+
+Of a condition the three parts are checked, and the editor offers each one: the fields there are,
+and then the values that field has.
+
+```ts
+type Invoice = { state: "draft" | "posted"; amount_total: number };
+
+criteria<Invoice>().selection(["state", "in", ["draft", "posted"]]);
+criteria<Invoice>().selection(["state", "=", "psoted"]); // refused: it is "draft" or "posted"
+criteria<Invoice>().selection(["amount_total", ">", "many"]); // refused: a number
+criteria<Invoice>().selection(["amount_total", "like", 10]); // refused: only a text is searched so
+```
+
+| What the field holds                    | What it is compared with                                                     |
+| --------------------------------------- | ---------------------------------------------------------------------------- |
+| A closed set of texts, or an enum       | One of them                                                                  |
+| Any other text                          | A text, or a number: a decimal travels as text. `like` and `starts with` too |
+| A number                                | A number                                                                     |
+| A `Date`                                | A `Date`, or its text                                                        |
+| A boolean                               | `true` or `false`, and it has no order: no `>`, no `between`                 |
+| A list of any of those                  | `contains` takes one of its values; `=` the whole list                       |
+| A record, several, or what nobody typed | Anything: only the [model](model-definition.md) that publishes it says       |
+
+Every field also takes a [dynamic value](dynamic-values.md), and `null` in `=`, in `!=` and inside
+a list.
+
+Two things are not checked. The object that travels, `{ field, operator, value }`, is data and not
+something written by hand: `validate` drops what the model cannot answer. And a template over any
+record, `<T extends { state: string }>`, names the fields all of them have, without knowing yet
+whether that state is any text or one of two.
+
+A measure needs no type of its own: `measure.sum("row_count")` says which field it adds up, and is
+checked against the record of whatever takes it — a criteria, or a component handed the rows and
+the measures together. A condition put together apart is told its record:
+`selection.any<Dataset>(…)`.
 
 ## What it does not do
 
