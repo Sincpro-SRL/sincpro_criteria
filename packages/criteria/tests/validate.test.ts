@@ -18,10 +18,7 @@ import { datasetMeta } from "./fixtures";
 describe("what the model cannot answer is dropped, never refused", () => {
   it("drops a field the model does not have", () => {
     const { criteria: checked, dropped } = validate(
-      criteria<Dataset>().selection(
-        ["encoding", "=", "utf-8"],
-        ["legacy_flag" as never, "=", true],
-      ),
+      criteria().selection(["encoding", "=", "utf-8"], ["legacy_flag", "=", true]),
       datasetMeta,
     );
     assert.deepEqual(dropped, [{ field: "legacy_flag", reason: "unknown_field" }]);
@@ -30,7 +27,7 @@ describe("what the model cannot answer is dropped, never refused", () => {
 
   it("drops an operator the type does not take", () => {
     const { dropped } = validate(
-      criteria<Dataset>().selection(["row_count", "like", "1000"]),
+      criteria().selection(["row_count", "like", "1000"]),
       datasetMeta,
     );
     assert.deepEqual(dropped, [{ field: "row_count", reason: "unsupported_operator" }]);
@@ -38,7 +35,7 @@ describe("what the model cannot answer is dropped, never refused", () => {
 
   it("drops a value that will not read as the field's type", () => {
     const { dropped } = validate(
-      criteria<Dataset>().selection(["row_count", ">", "banana"]),
+      criteria().selection(["row_count", ">", "banana"]),
       datasetMeta,
     );
     assert.deepEqual(dropped, [{ field: "row_count", reason: "bad_value" }]);
@@ -100,7 +97,7 @@ describe("the tree collapses around what it lost", () => {
 describe("values are read into the type the column compares against", () => {
   it("reads the text a URL carries", () => {
     const { criteria: checked } = validate(
-      criteria<Dataset>().selection(["row_count", ">", "1000"]),
+      criteria().selection(["row_count", ">", "1000"]),
       datasetMeta,
     );
     assert.deepEqual(checked.selection, readFilter(["row_count", ">", 1000]));
@@ -108,7 +105,7 @@ describe("values are read into the type the column compares against", () => {
 
   it("reads every member of a multi-valued operator", () => {
     const { criteria: checked, dropped } = validate(
-      criteria<Dataset>().selection(["row_count", "between", ["10", "20"]]),
+      criteria().selection(["row_count", "between", ["10", "20"]]),
       datasetMeta,
     );
     assert.deepEqual(dropped, []);
@@ -366,7 +363,7 @@ describe("the criteria that comes back is the one the engine will answer", () =>
 describe("a blank box in a filter form", () => {
   it("is not a zero", () => {
     const { criteria: checked, dropped } = validate(
-      criteria<Dataset>().selection(["row_count", ">", ""]),
+      criteria().selection(["row_count", ">", ""]),
       datasetMeta,
     );
     assert.deepEqual(dropped, [{ field: "row_count", reason: "bad_value" }]);
@@ -374,10 +371,7 @@ describe("a blank box in a filter form", () => {
   });
 
   it("is not a zero for a decimal either", () => {
-    const { dropped } = validate(
-      criteria<Dataset>().selection(["row_count", ">", "  "]),
-      datasetMeta,
-    );
+    const { dropped } = validate(criteria().selection(["row_count", ">", "  "]), datasetMeta);
     assert.deepEqual(dropped, [{ field: "row_count", reason: "bad_value" }]);
   });
 });

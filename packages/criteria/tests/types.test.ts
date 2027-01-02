@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import {
   criteria,
   dynamic,
+  type Filter,
   InvalidCriteria,
   type Measure,
   measure,
@@ -137,6 +138,150 @@ describe("typing is opt-in", () => {
       .merge(criteria<Dataset>().limit(10));
     const back: typeof merged.value.order = merged.value.order;
     assert.equal(back, undefined);
+  });
+});
+
+describe("a condition is checked by what its field holds", () => {
+  enum Priority {
+    low = "low",
+    high = "high",
+  }
+  interface Ticket {
+    ticket_id: number;
+    title: string;
+    state: "open" | "solved" | "closed";
+    hours: number;
+    /** A decimal travels as text. */
+    cost: string;
+    urgent: boolean;
+    opened_on: string;
+    solved_at: Date | null;
+    owner?: string | null;
+    priority: Priority;
+    tags: string[];
+    scores: readonly number[];
+    customer: { id: string; name: string } | null;
+    lines: { sku: string }[];
+    extra: unknown;
+  }
+  /** Conditions over a ticket, as a component takes them. */
+  const asked = (...conditions: Filter<Ticket>[]): number => conditions.length;
+
+  it("takes what each field holds", () => {
+    asked(
+      ["ticket_id", "in", [1, 2]],
+      ["title", "like", "printer"],
+      ["state", "=", "open"],
+      ["state", "in", ["open", "solved"]],
+      ["hours", ">=", 2.5],
+      ["hours", "between", [1, 8]],
+      ["cost", ">", "10.50"],
+      ["cost", ">", 10],
+      ["urgent", "=", true],
+      ["opened_on", "between", ["2026-01-01", "2026-02-01"]],
+      ["solved_at", ">=", new Date()],
+      ["solved_at", "<", "2026-02-01"],
+      ["solved_at", "is null", true],
+      ["owner", "=", null],
+      ["owner", "not in", [null, "u-1"]],
+      ["priority", "=", Priority.high],
+      ["priority", "=", "high"],
+      ["tags", "contains", "vip"],
+      ["scores", "contains", 10],
+      ["tags", "=", ["vip", "new"]],
+    );
+    assert.ok(true);
+  });
+
+  it("refuses a value its field never holds", () => {
+    // @ts-expect-error 'opne' is not a state
+    asked(["state", "=", "opne"]);
+    // @ts-expect-error nor in a list
+    asked(["state", "in", ["open", "sovled"]]);
+    // @ts-expect-error nor inside a group
+    asked({
+      any: [
+        ["state", "=", "opne"],
+        ["urgent", "=", true],
+      ],
+    });
+    // @ts-expect-error nor denied
+    asked({ negate: ["state", "=", "opne"] });
+    // @ts-expect-error 'hihg' is not a priority
+    asked(["priority", "=", "hihg"]);
+    // @ts-expect-error hours are a number
+    asked(["hours", ">", "many"]);
+    // @ts-expect-error a boolean is not a word
+    asked(["urgent", "=", "yes"]);
+    // @ts-expect-error a range has two ends
+    asked(["hours", "between", [1]]);
+    // @ts-expect-error a list is asked with 'in'
+    asked(["state", "=", ["open", "solved"]]);
+    // @ts-expect-error a score is a number
+    asked(["scores", "contains", "ten"]);
+    // @ts-expect-error a value is there or it is not
+    asked(["solved_at", "is null", "yes"]);
+    // @ts-expect-error no condition is nothing
+    asked(undefined);
+    assert.ok(true);
+  });
+
+  it("refuses an operator its field does not take", () => {
+    // @ts-expect-error 'like' is asked of a text
+    asked(["hours", "like", 1]);
+    // @ts-expect-error a boolean has no order
+    asked(["urgent", ">", false]);
+    // @ts-expect-error 'contains' is asked of a list
+    asked(["title", "contains", "printer"]);
+    // @ts-expect-error a list has no order
+    asked(["tags", ">", "a"]);
+    assert.ok(true);
+  });
+
+  it("takes a value that is read when the filter runs, in every field", () => {
+    asked(
+      ["opened_on", "<", dynamic.today()],
+      ["opened_on", "between", dynamic.period("this_month")],
+      ["solved_at", "between", [dynamic.today({ startOf: "month" }), dynamic.today()]],
+      ["hours", ">", dynamic.field<Ticket>("ticket_id")],
+      ["ticket_id", "in", dynamic.context("tickets")],
+      ["owner", "=", dynamic.context("user_id")],
+    );
+    assert.ok(true);
+  });
+
+  it("checks nothing of what it does not know: a relation, and a field nobody typed", () => {
+    asked(["customer", "=", "c-1"], ["lines", "is null", false], ["extra", "like", 1], {
+      through: "lines",
+      selection: ["sku", "=", "P-1"],
+    });
+    // @ts-expect-error that it is a field of the record is known
+    asked(["custmer", "=", "c-1"]);
+    assert.ok(true);
+  });
+
+  it("is a condition of any record as well, and the object that travels goes as it is", () => {
+    const open: Filter<Ticket> = ["state", "=", "open"];
+    const anybody: Filter = open;
+    const stored: Filter<Ticket> = { field: "state", operator: "=", value: "open" };
+    assert.deepEqual(readFilter(anybody), stored);
+  });
+
+  it("leaves the value to a template over any record, which does not know it yet", () => {
+    const openOnes = <T extends { state: string; amount: number }>(): Filter<T> => ({
+      all: [
+        ["state", "=", "open"],
+        ["amount", ">", 0],
+      ],
+    });
+    const lost = <T extends { state: string }>(): Filter<T> =>
+      // @ts-expect-error not every record a template takes has an 'amount'
+      ["amount", ">", 0];
+    const { all } = readFilter(openOnes<{ state: "open" | "paid"; amount: number }>()) as {
+      all: unknown[];
+    };
+    assert.equal(all.length, 2);
+    assert.ok(lost);
   });
 });
 

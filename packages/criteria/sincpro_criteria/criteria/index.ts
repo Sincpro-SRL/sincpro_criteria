@@ -7,3 +7,4 @@ export * from "@sincpro/criteria/criteria/measure";
 export * from "@sincpro/criteria/criteria/merge";
 export * from "@sincpro/criteria/criteria/order";
 export * from "@sincpro/criteria/criteria/pack";
+export * from "@sincpro/criteria/criteria/triple";
