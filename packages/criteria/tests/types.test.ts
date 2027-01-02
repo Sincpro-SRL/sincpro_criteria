@@ -160,6 +160,7 @@ describe("a condition is checked by what its field holds", () => {
     priority: Priority;
     tags: string[];
     scores: readonly number[];
+    answers: (number | null)[];
     customer: { id: string; name: string } | null;
     lines: { sku: string }[];
     extra: unknown;
@@ -189,6 +190,8 @@ describe("a condition is checked by what its field holds", () => {
       ["tags", "contains", "vip"],
       ["scores", "contains", 10],
       ["tags", "=", ["vip", "new"]],
+      ["answers", "contains", 10],
+      ["answers", "=", [1, null]],
     );
     assert.ok(true);
   });
@@ -219,6 +222,8 @@ describe("a condition is checked by what its field holds", () => {
     asked(["state", "=", ["open", "solved"]]);
     // @ts-expect-error a score is a number
     asked(["scores", "contains", "ten"]);
+    // @ts-expect-error and so is an answer, when there is one
+    asked(["answers", "contains", "ten"]);
     // @ts-expect-error a value is there or it is not
     asked(["solved_at", "is null", "yes"]);
     // @ts-expect-error no condition is nothing
@@ -235,6 +240,25 @@ describe("a condition is checked by what its field holds", () => {
     asked(["title", "contains", "printer"]);
     // @ts-expect-error a list has no order
     asked(["tags", ">", "a"]);
+    // @ts-expect-error nor has one with holes in it
+    asked(["answers", ">", 1]);
+    assert.ok(true);
+  });
+
+  it("compares a measure with what it worked out, which is not always a number", () => {
+    const byState = criteria<Ticket>()
+      .groupBy("state")
+      .measures({
+        all_urgent: measure.boolAnd("urgent"),
+        last: measure.max("opened_on"),
+        total: measure.sum("cost"),
+      });
+    byState.whereMeasures(["all_urgent", "=", true], ["last", ">=", "2026-01-01"]);
+    byState.whereMeasures(["total", ">", "100.00"], ["total", ">", 100], ["count", ">", 3]);
+    // @ts-expect-error nothing by that name was measured
+    byState.whereMeasures(["totl", ">", 100]);
+    // @ts-expect-error how many there are is a number
+    byState.whereMeasures(["count", ">", "three"]);
     assert.ok(true);
   });
 

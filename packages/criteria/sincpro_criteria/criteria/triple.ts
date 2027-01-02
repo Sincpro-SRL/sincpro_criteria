@@ -41,8 +41,8 @@ type Asked<Name, Held> = unknown extends Held
       | ([Held] extends [string]
           ? readonly [Name, "like" | "starts with", string | number | Dynamic]
           : never)
-    : [Held] extends [readonly Scalar[]]
-      ? | readonly [Name, "contains" | "not contains", Comparable<Held[number]>]
+    : [Held] extends [readonly (Scalar | null)[]]
+      ? | readonly [Name, "contains" | "not contains", Comparable<NonNullable<Held[number]>>]
         | readonly [Name, "=" | "!=", Comparable<Held[number]>[] | Dynamic | null]
         | readonly [Name, "is null", boolean]
       : readonly [Name, Operator, Value];
